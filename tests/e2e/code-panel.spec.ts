@@ -95,8 +95,11 @@ test("fixed code keeps original lines and indentation while SVG and code scroll 
     const panelBox = (await panel.boundingBox())!;
     const viewBox = (await view.boundingBox())!;
     expect(panelBox.x + panelBox.width).toBeCloseTo(viewBox.x, 1);
-    expect(panelBox.y).toBe(0);
-    expect(panelBox.height).toBe(960);
+    const header = (await current.locator(".viewer-header").boundingBox())!;
+    expect(panelBox.y).toBe(header.height);
+    expect(panelBox.y + panelBox.height).toBe(960);
+    expect(panelBox.y).toBe(viewBox.y);
+    expect(panelBox.height).toBe(viewBox.height);
     await view.evaluate((e) => {
       e.scrollTop = 350;
     });

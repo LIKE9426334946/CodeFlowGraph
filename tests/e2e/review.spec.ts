@@ -147,12 +147,18 @@ test("display review marks persist, sync across pages and never report a failed 
   expect(
     (await page.locator(".review-toggle").boundingBox())!.height,
   ).toBeGreaterThanOrEqual(44);
+  await page.getByRole("button", { name: "展开侧边栏" }).tap();
   await expect(firstRow).toHaveClass(/reviewed/);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.request.post("/api/folders", { data: { name: "空目录" } });
   await page
     .getByRole("button", { name: "打开目录：空目录", exact: true })
     .click();
+  await expect(page.getByText("此目录暂无图片")).toBeVisible();
+  await page.getByRole("button", { name: "隐藏侧边栏" }).tap();
+  await expect(drawing).toBeVisible();
+  await expect(review).toBeChecked();
+  await page.reload();
   await expect(page.locator(".empty-svg")).toBeVisible();
   await expect(review).toBeDisabled();
   await expect(review).not.toBeChecked();

@@ -1,60 +1,45 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Check, ExternalLink, LoaderCircle, Settings2 } from "lucide-react";
 import { SvgViewer, type SvgViewerHandle } from "./components/SvgViewer";
 import { ImageLibrary } from "./components/ImageLibrary";
 import { useContent } from "./lib/useContent";
+import { groupImages, useWorkspace } from "./lib/workspace";
 import { parseSvg } from "./lib/svg";
 
 const admin = /^\/admin\/?$/.test(window.location.pathname);
 export default function App() {
   const viewer = useRef<SvgViewerHandle>(null);
   const beforeChange = useCallback(() => viewer.current?.finishEditing(), []);
-  const {
-    content,
-    gallery,
-    folderId,
-    update,
-    updateCode,
-    flush,
-    status,
-    error,
-    busy,
-    setEditing,
-    open,
-    add,
-    rename,
-    remove,
-    setLocked,
-    setReviewed,
-    openFolder,
-    createFolder,
-    editFolder,
-    deleteFolder,
-    move,
-  } = useContent(beforeChange);
-  const [message, setMessage] = useState(""),
-    [uploading, setUploading] = useState(false),
-    [sidebarHidden, setSidebarHidden] = useState(false);
-  const [collapsedFolderId, setCollapsedFolderId] = useState<string | null>(null);
-  const toggleFolder = async (id: string) => {
-    if (id === folderId) {
-      setCollapsedFolderId((collapsed) => (collapsed === id ? null : id));
-      return;
-    }
-    await openFolder(id);
-    setCollapsedFolderId(null);
-  };
+  const store = useContent(beforeChange);
+  const { content, gallery, folderId, flush, status, error, busy } = store;
+  const layout = useWorkspace();
+  const groups = useMemo(() => groupImages(gallery), [gallery]);
+  const group = groups.find((g) => g.folder.id === folderId);
+  const images = group?.images ?? [];
+  const index = images.findIndex((image) => image.id === content?.id);
+  const current = images[index];
+  const [message, setMessage] = useState("");
+  const [uploading, setUploading] = useState(false);
   const svgInput = useRef<HTMLInputElement>(null);
+  const uploadTarget = useRef<string | null>(null);
+
+  const chooseFile = (id: string) => {
+    uploadTarget.current = id;
+    svgInput.current?.click();
+  };
   const uploadSvg = async (file?: File) => {
+    const target = uploadTarget.current ?? folderId;
+    uploadTarget.current = null;
     if (!file) return;
     setUploading(true);
     try {
-      if (!folderId) throw new Error("请先新增或选择目录，再添加 SVG 图片");
+      if (!target) throw new Error("请先新增或选择目录，再添加 SVG 图片");
       if (!file.name.toLowerCase().endsWith(".svg") || file.size > 30_000_000)
         throw new Error("请选择不超过 30 MB 的 SVG 文件");
       const text = await file.text();
       parseSvg(text);
-      await add({ name: file.name, content: text }, folderId);
+      await store.add({ name: file.name, content: text }, target);
+      layout.closeDrawer();
       setMessage("");
     } catch (e) {
       setMessage((e as Error).message);
@@ -62,6 +47,15 @@ export default function App() {
       setUploading(false);
     }
   };
+  const { open: openImage } = store;
+  const { closeDrawer } = layout;
+  const open = useCallback(
+    async (id: string) => {
+      if (content?.id !== id) await openImage(id);
+      closeDrawer();
+    },
+    [content?.id, openImage, closeDrawer],
+  );
   const working = busy || uploading;
   const actions = (
     <>
@@ -84,25 +78,23 @@ export default function App() {
       </span>
       {admin ? (
         <a
-          className="button"
+          className="icon-button"
           href="/"
           target="_blank"
           rel="noopener noreferrer"
           aria-label="打开显示页"
           title="打开显示页"
         >
-          <ExternalLink size={19} />
-          <span>打开显示页</span>
+          <ExternalLink size={18} />
         </a>
       ) : (
         <a
-          className="button"
+          className="icon-button"
           href="/admin"
           aria-label="管理图片"
           title="管理图片"
         >
-          <Settings2 size={19} />
-          <span>管理图片</span>
+          <Settings2 size={18} />
         </a>
       )}
     </>
@@ -129,46 +121,42 @@ export default function App() {
         </div>
       ) : (
         <div className="workspace" inert={working}>
+          <ImageLibrary
+            groups={groups}
+            folderId={folderId}
+            current={current}
+            layout={layout}
+            onOpen={open}
+            actions={admin ? { ...store, chooseFile } : undefined}
+          />
           <SvgViewer
             key={content?.id || "empty"}
             ref={viewer}
             svg={content?.svg || null}
+            folderName={group?.folder.name}
             name={content?.name}
             labels={content?.labels || []}
             code={content?.code || ""}
-            onCodeChange={updateCode}
+            onCodeChange={store.updateCode}
             imageLocked={content?.locked || false}
             reviewed={content?.reviewed || false}
-            onReviewChange={setReviewed}
-            onImageLockChange={setLocked}
+            onReviewChange={(reviewed) =>
+              store.patchImage(current, { reviewed })
+            }
+            onImageLockChange={(locked) =>
+              store.patchImage(current, { locked })
+            }
             onLabelsChange={(labels) => {
-              if (admin && !content?.locked) update(labels);
+              if (admin && !content?.locked) store.update(labels);
             }}
-            onEditingChange={setEditing}
+            onEditingChange={store.setEditing}
             actions={actions}
             admin={admin}
-            hasFolder={!!folderId}
-            sidebarHidden={sidebarHidden}
-            onToggleSidebar={() => setSidebarHidden((hidden) => !hidden)}
-            onUpload={() => svgInput.current?.click()}
-            library={
-              <ImageLibrary
-                gallery={gallery}
-                folderId={folderId}
-                folderCollapsed={collapsedFolderId === folderId}
-                current={content}
-                admin={admin}
-                onOpen={open}
-                onAdd={() => svgInput.current?.click()}
-                onRename={rename}
-                onDelete={remove}
-                onToggleFolder={toggleFolder}
-                onCreateFolder={createFolder}
-                onEditFolder={editFolder}
-                onDeleteFolder={deleteFolder}
-                onMove={move}
-              />
-            }
+            layout={layout}
+            previous={images[index - 1]?.id}
+            next={images[index + 1]?.id}
+            onOpen={open}
+            onUpload={() => folderId && chooseFile(folderId)}
           />
         </div>
       )}

@@ -499,14 +499,17 @@ test("admin supports create/edit/drag/zoom/sync/delete labels without rebuilding
   await page.goto("/admin");
   await expect(page.locator("#display-svg")).toBeVisible();
   const sidebar = (await page
-    .getByRole("complementary", { name: "图片工具栏" })
+    .getByRole("complementary", { name: "图片目录" })
     .boundingBox())!;
   const canvas = (await page.locator(".svg-viewport").boundingBox())!;
   expect(sidebar.x).toBe(0);
   expect(sidebar.height).toBe(960);
   expect(canvas.x).toBe(sidebar.width);
   expect(canvas.width + sidebar.width).toBe(1440);
-  expect(canvas.height).toBe(960);
+  expect(canvas.y).toBe(
+    (await page.locator(".viewer-header").boundingBox())!.height,
+  );
+  expect(canvas.y + canvas.height).toBe(960);
   await horizontalEdges(page);
   expect(
     Math.abs(
@@ -524,9 +527,7 @@ test("admin supports create/edit/drag/zoom/sync/delete labels without rebuilding
   await verticalEdges(page);
   await page.getByRole("button", { name: "适应宽度" }).click();
   await expect(page.locator(".cm-editor")).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: /分屏|上传/ }),
-  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /分屏|上传/ })).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "增加代码", exact: true }),
   ).toBeVisible();
@@ -759,7 +760,8 @@ test("short SVG stays centered with aligned labels when the sidebar is hidden on
     // A wide image stops at its full width, keeping the entire image visible.
     await expect(page.getByRole("button", { name: "缩小图片" })).toBeDisabled();
     await alignment(page, label);
-    await page.getByRole("button", { name: "隐藏侧边栏" }).click();
+    if (size.width > 1024)
+      await page.getByRole("button", { name: "隐藏侧边栏" }).click();
     await expect(page.locator(".viewer-tools")).toBeHidden();
     const toggle = page.getByRole("button", { name: "展开侧边栏" });
     await expect(toggle).toBeVisible();
@@ -767,7 +769,7 @@ test("short SVG stays centered with aligned labels when the sidebar is hidden on
     const toggleBox = (await toggle.boundingBox())!;
     expect(toggleBox.x).toBeLessThan(16);
     expect(toggleBox.y).toBeLessThan(16);
-    expect(toggleBox.width).toBe(32);
+    expect(toggleBox.width).toBeGreaterThanOrEqual(32);
     await expect
       .poll(
         async () => (await page.locator(".svg-viewport").boundingBox())!.width,
@@ -798,12 +800,14 @@ test("short SVG stays centered with aligned labels when the sidebar is hidden on
       e.scrollTop = 10000;
     });
     expect(await viewport.evaluate((e) => e.scrollTop)).toBe(0);
-    const sidebar = page.getByRole("complementary", { name: "图片工具栏" });
+    const sidebar = page.getByRole("complementary", { name: "图片目录" });
     await expect(
-      sidebar.getByRole("button", { name: "添加标签", exact: true }),
+      sidebar.getByRole("button", { name: "目录操作：测试目录" }),
     ).toBeVisible();
+    if (size.width <= 1024)
+      await sidebar.getByRole("button", { name: "隐藏侧边栏" }).click();
     await expect(
-      sidebar.getByRole("button", { name: "添加 SVG" }),
+      page.getByRole("button", { name: "添加标签", exact: true }),
     ).toBeVisible();
     expect(
       await page.evaluate(
@@ -901,6 +905,7 @@ test("image library names, switches, persists drafts, blocks failed saves and de
   const a = await seed(page);
   await page.goto("/admin");
   const aLabel = await addLabel(page, "A 图标签");
+  await page.getByRole("button", { name: "图片操作：model" }).click();
   await page.getByRole("button", { name: "重命名图片" }).click();
   await page.getByRole("textbox", { name: "图片名称" }).fill("UNet 基线");
   await page.getByRole("button", { name: "保存名称", exact: true }).click();
@@ -978,10 +983,18 @@ test("image library names, switches, persists drafts, blocks failed saves and de
     0,
   );
   page.once("dialog", (dialog) => dialog.dismiss());
-  await page.getByRole("button", { name: "删除图片" }).click();
+  await page.getByRole("button", { name: "图片操作：UNetPlus" }).click();
+  await page
+    .locator(".row-menu")
+    .getByRole("button", { name: "删除图片" })
+    .click();
   await expect(bItem).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "删除图片" }).click();
+  await page.getByRole("button", { name: "图片操作：UNetPlus" }).click();
+  await page
+    .locator(".row-menu")
+    .getByRole("button", { name: "删除图片" })
+    .click();
   await expect(bItem).toHaveCount(0);
   await expect(aItem).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-label-id]")).toHaveCount(2);
@@ -994,7 +1007,11 @@ test("image library names, switches, persists drafts, blocks failed saves and de
     "A 图标签",
   );
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "删除图片" }).click();
+  await page.getByRole("button", { name: "图片操作：UNet 基线" }).click();
+  await page
+    .locator(".row-menu")
+    .getByRole("button", { name: "删除图片" })
+    .click();
   await expect(page.locator(".empty-svg")).toBeVisible();
   await page.reload();
   await expect(page.locator(".empty-svg")).toBeVisible();
@@ -1039,20 +1056,18 @@ test("folder management persists descriptions, scopes uploads, moves locked imag
   await expect(page.locator(".empty-svg")).toBeVisible();
   await expect(
     page.getByRole("button", { name: "打开图片：model", exact: true }),
-  ).toHaveCount(0);
+  ).toHaveAttribute("aria-pressed", "false");
   expect((await content(page, image.id)).labels[0].text).toBe(
     "创建目录前的草稿",
   );
   await page.reload();
   await expect(folderItem).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator(".empty-svg")).toBeVisible();
-  await page
-    .locator('input[type="file"]')
-    .setInputFiles({
-      name: "unet.svg",
-      mimeType: "image/svg+xml",
-      buffer: Buffer.from(svg),
-    });
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "unet.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(svg),
+  });
   const uploaded = page.getByRole("button", {
     name: "打开图片：unet",
     exact: true,
@@ -1060,6 +1075,7 @@ test("folder management persists descriptions, scopes uploads, moves locked imag
   await expect(uploaded).toHaveAttribute("aria-pressed", "true");
   const created = await content(page);
   expect(created.folderId).not.toBe(image.folderId);
+  await page.getByRole("button", { name: "目录操作：分割模型" }).click();
   await page.getByRole("button", { name: "编辑目录", exact: true }).click();
   await page
     .getByRole("textbox", { name: "目录名称", exact: true })
@@ -1077,16 +1093,17 @@ test("folder management persists descriptions, scopes uploads, moves locked imag
     "医学图像与水体分割",
   );
   await page
-    .getByRole("button", { name: "打开目录：测试目录", exact: true })
+    .getByRole("button", { name: "打开图片：model", exact: true })
     .click();
-  await expect(uploaded).toHaveCount(0);
+  await expect(uploaded).toHaveAttribute("aria-pressed", "false");
   await page.getByRole("button", { name: "锁定图片", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "解锁图片", exact: true }),
   ).toBeVisible();
+  await page.getByRole("button", { name: "图片操作：model" }).click();
   await page.getByRole("button", { name: "移动图片", exact: true }).click();
   await page
-    .getByLabel("目标目录", { exact: true })
+    .getByRole("combobox", { name: "目标目录", exact: true })
     .selectOption(created.folderId);
   await page.getByRole("button", { name: "确认移动", exact: true }).click();
   await expect(renamed).toHaveAttribute("aria-expanded", "true");
@@ -1114,7 +1131,8 @@ test("folder management persists descriptions, scopes uploads, moves locked imag
     }),
   ).toHaveCount(0);
   await display.getByRole("button", { name: "打开目录：测试目录" }).click();
-  await expect(display.locator(".empty-svg")).toBeVisible();
+  await expect(display.getByText("此目录暂无图片")).toBeVisible();
+  await expect(display.locator("#display-svg")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(renamed).toHaveAttribute("aria-expanded", "true");
   // Other pages retain their own folder selection.
@@ -1122,10 +1140,18 @@ test("folder management persists descriptions, scopes uploads, moves locked imag
     expect(dialog.message()).toContain("2 张图片");
     void dialog.dismiss();
   });
-  await page.getByRole("button", { name: "删除目录", exact: true }).click();
+  await page.getByRole("button", { name: "目录操作：语义分割" }).click();
+  await page
+    .locator(".row-menu")
+    .getByRole("button", { name: "删除目录", exact: true })
+    .click();
   await expect(renamed).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "删除目录", exact: true }).click();
+  await page.getByRole("button", { name: "目录操作：语义分割" }).click();
+  await page
+    .locator(".row-menu")
+    .getByRole("button", { name: "删除目录", exact: true })
+    .click();
   await expect(renamed).toHaveCount(0);
   await expect(page.locator(".empty-svg")).toBeVisible();
   expect((await page.request.get(`/api/images/${image.id}`)).status()).toBe(
@@ -1135,14 +1161,20 @@ test("folder management persists descriptions, scopes uploads, moves locked imag
     404,
   );
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "删除目录", exact: true }).click();
+  await page.getByRole("button", { name: "目录操作：测试目录" }).click();
+  await page
+    .locator(".row-menu")
+    .getByRole("button", { name: "删除目录", exact: true })
+    .click();
   await expect(
     page.getByRole("button", { name: "添加 SVG", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
+  await expect(page.locator(".empty-svg")).toContainText("请先新增目录");
   await page.reload();
   await expect(
     page.getByRole("button", { name: "添加 SVG", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
+  await expect(page.locator(".empty-svg")).toContainText("请先新增目录");
   const denied = await page.request.post("/api/images", {
     data: { svg: { name: "orphan.svg", content: svg } },
   });

@@ -7,6 +7,12 @@ import {
   type ReactNode,
 } from "react";
 import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Columns2,
+  Pencil,
   Code2,
   Image,
   Lock,
@@ -25,6 +31,8 @@ import {
 import type { Camera, SvgLabel, TextFile } from "../types";
 import { clientToSvg, parseSvg, svgElement } from "../lib/svg";
 import { CodePanel } from "./CodePanel";
+import { PaneDivider } from "./PaneDivider";
+import { useFlag, type WorkspaceLayout } from "../lib/workspace";
 
 type Controls = {
   zoom: (factor: number) => void;
@@ -56,11 +64,12 @@ type Props = {
   onLabelsChange: (labels: SvgLabel[]) => void;
   onEditingChange: (editing: boolean) => void;
   actions: ReactNode;
-  library: ReactNode;
   admin: boolean;
-  hasFolder: boolean;
-  sidebarHidden: boolean;
-  onToggleSidebar: () => void;
+  folderName?: string;
+  previous?: string;
+  next?: string;
+  onOpen: (id: string) => Promise<void>;
+  layout: WorkspaceLayout;
   onUpload: () => void;
 };
 
@@ -79,11 +88,12 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
     onLabelsChange,
     onEditingChange,
     actions,
-    library,
     admin,
-    hasFolder,
-    sidebarHidden,
-    onToggleSidebar,
+    folderName,
+    previous,
+    next,
+    onOpen,
+    layout,
     onUpload,
   }: Props,
   ref,
@@ -97,10 +107,22 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
   const [error, setError] = useState(""),
     [placing, setPlacing] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(null),
-    [fullscreen, setFullscreen] = useState(false),
+    [fullscreen, setFullscreen] = useState(!!document.fullscreenElement),
     [zoomLocked, setZoomLocked] = useState(false);
   const [codeDraft, setCodeDraft] = useState<string | null>(null);
   const codeEditing = codeDraft !== null;
+  const { compact, sidebarOpen, toggleSidebar, hideCode, setHideCode } = layout;
+  const [mobileCode, setMobileCode] = useState(false);
+  const [toolsHidden, setToolsHidden] = useFlag("hideZoom");
+  const hasCode = !!svg && (!!code || codeEditing);
+  const codeVisible = hasCode && (compact ? mobileCode : !hideCode);
+  const showCode = (visible: boolean) =>
+    compact ? setMobileCode(visible) : setHideCode(!visible);
+  const codeToggleText = codeVisible
+    ? compact
+      ? "查看图片"
+      : "隐藏代码"
+    : "显示代码";
   const canEditLabels = admin && !imageLocked;
   const latest = useRef({
     canEditLabels,
@@ -134,7 +156,7 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
   useEffect(() => {
     const changed = () => setFullscreen(!!document.fullscreenElement);
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         setPlacing(false);
         setEditor(null);
       }
@@ -620,8 +642,17 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
     };
     const resize = new ResizeObserver(() => {
       if (!view.clientWidth || !view.clientHeight) return;
-      if (autoFit || !camera) fit();
-      else position(camera);
+      if (!camera) fit();
+      else if (autoFit) {
+        // Resizing a pane must not send a long network back to the top.
+        const k = clampScale(view.clientWidth / bounds.width);
+        position({
+          scale: k,
+          centerX: bounds.x + bounds.width / 2,
+          centerY:
+            bounds.y + view.scrollTop / scale + view.clientHeight / (2 * k),
+        });
+      } else position(camera);
     });
     view.addEventListener("wheel", wheel, { passive: false });
     view.addEventListener("pointerdown", start);
@@ -674,6 +705,7 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
     if (editor?.label.text.trim()) saveLabel();
     else setEditor(null);
     setPlacing(false);
+    showCode(true);
     setCodeDraft(code);
   };
   useImperativeHandle(ref, () => ({
@@ -695,310 +727,396 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
   };
   return (
     <main
-      className={`svg-viewer ${sidebarHidden ? "sidebar-hidden" : ""} ${svg && (code !== "" || codeDraft !== null) ? "has-code" : ""}`}
+      className="svg-viewer"
+      inert={compact && sidebarOpen}
+      aria-hidden={compact && sidebarOpen}
     >
-      <button
-        className="sidebar-toggle"
-        aria-label={sidebarHidden ? "展开侧边栏" : "隐藏侧边栏"}
-        title={sidebarHidden ? "展开侧边栏" : "隐藏侧边栏"}
-        aria-expanded={!sidebarHidden}
-        aria-controls="viewer-sidebar"
-        onClick={onToggleSidebar}
-      >
-        {sidebarHidden ? (
-          <PanelLeftOpen size={17} />
-        ) : (
-          <PanelLeftClose size={17} />
-        )}
-      </button>
-      <aside
-        id="viewer-sidebar"
-        className="viewer-tools"
-        aria-label="图片工具栏"
-        hidden={sidebarHidden}
-      >
-        <a
-          className="brand"
-          href={admin ? "/admin" : "/"}
-          title="CodeFlowGraph"
-        >
-          <strong>CodeFlowGraph</strong>
-        </a>
-        <span className="file-name" title={name || svg?.name}>
-          {name || svg?.name || "SVG 图片"}
-        </span>
-        {library}
-        {admin && (
-          <>
-            <button
-              className={`button image-lock ${imageLocked ? "active" : ""}`}
-              disabled={!svg}
-              aria-pressed={imageLocked}
-              aria-label={imageLocked ? "解锁图片" : "锁定图片"}
-              title={
-                imageLocked
-                  ? "图片已锁定，解锁后可编辑标签和代码"
-                  : "锁定图片，防止误改标签和代码"
-              }
-              onClick={() =>
-                void onImageLockChange(!imageLocked).catch(() => {})
-              }
-            >
-              {imageLocked ? <Lock size={17} /> : <Unlock size={17} />}
-              <span>{imageLocked ? "解锁图片" : "锁定图片"}</span>
-            </button>
-            <button
-              className={`button add-label ${placing ? "active" : ""}`}
-              disabled={!svg || !canEditLabels || labels.length >= 1000}
-              aria-pressed={placing}
-              aria-label={placing ? "取消添加" : "添加标签"}
-              title={placing ? "取消添加" : "添加标签"}
-              onClick={() => {
-                if (!canEditLabels) return;
-                setEditor(null);
-                setPlacing(!placing);
-              }}
-            >
-              <Tag size={17} />
-              <span>{placing ? "取消添加" : "添加标签"}</span>
-            </button>
-            <button
-              className="button add-code"
-              disabled={!svg || !canEditLabels || codeDraft !== null}
-              aria-label={code ? "编辑图片代码" : "增加代码"}
-              title={code ? "编辑图片代码" : "增加代码"}
-              onClick={editCode}
-            >
-              <Code2 size={17} />
-              <span>{code ? "编辑代码" : "增加代码"}</span>
-            </button>
-            <div className="tool-divider" />
-          </>
-        )}
-        <div className="zoom-controls" aria-label="缩放控制">
+      <header className="viewer-header">
+        <div className="viewer-path">
           <button
-            className="icon-button"
-            ref={zoomOut}
-            disabled={!svg}
-            aria-label="缩小图片"
-            title="缩小图片"
-            onClick={() => controls.current?.zoom(1 / 1.2)}
+            className="icon-button sidebar-toggle"
+            aria-label={sidebarOpen ? "隐藏侧边栏" : "展开侧边栏"}
+            title={sidebarOpen ? "隐藏侧边栏" : "展开侧边栏"}
+            aria-expanded={sidebarOpen}
+            aria-controls="viewer-sidebar"
+            onClick={toggleSidebar}
           >
-            <Minus size={18} />
-          </button>
-          <button
-            className="zoom-label"
-            disabled={!svg || zoomLocked}
-            ref={percent}
-            title="恢复 100%"
-            aria-label="恢复 100%"
-            onClick={() => controls.current?.actual()}
-          >
-            100%
-          </button>
-          <button
-            className="icon-button"
-            disabled={!svg || zoomLocked}
-            aria-label="放大图片"
-            title="放大图片"
-            onClick={() => controls.current?.zoom(1.2)}
-          >
-            <Plus size={18} />
-          </button>
-        </div>
-        {admin ? (
-          <>
-            <button
-              className={`button zoom-lock ${zoomLocked ? "active" : ""}`}
-              disabled={!svg}
-              aria-label={zoomLocked ? "解除固定缩放" : "固定缩放"}
-              title={zoomLocked ? "解除固定缩放" : "固定当前缩放比例"}
-              aria-pressed={zoomLocked}
-              onClick={() => controls.current?.setLocked(!zoomLocked)}
-            >
-              {zoomLocked ? <Lock size={17} /> : <Unlock size={17} />}
-              <span>{zoomLocked ? "解除固定缩放" : "固定缩放"}</span>
-            </button>
-            <button
-              className="button fit-button"
-              disabled={!svg || zoomLocked}
-              aria-label="适应宽度"
-              title="适应宽度"
-              onClick={() => controls.current?.fit()}
-            >
-              <Scan size={17} />
-              <span>适应宽度</span>
-            </button>
-            {document.fullscreenEnabled && (
-              <button
-                className="button fullscreen-button"
-                aria-label={fullscreen ? "退出浏览器全屏" : "进入浏览器全屏"}
-                title={fullscreen ? "退出浏览器全屏" : "进入浏览器全屏"}
-                onClick={() => void toggleFullscreen()}
-              >
-                {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
-                <span>{fullscreen ? "退出全屏" : "浏览器全屏"}</span>
-              </button>
-            )}
-          </>
-        ) : (
-          <label
-            className={`review-toggle ${reviewed ? "checked" : ""} ${!svg ? "disabled" : ""}`}
-            title={
-              reviewed ? "取消这张图片的已复习标记" : "将这张图片标记为已复习"
-            }
-          >
-            <input
-              type="checkbox"
-              checked={reviewed}
-              disabled={!svg}
-              onChange={(event) =>
-                void onReviewChange(event.target.checked).catch(() => {})
-              }
-            />
-            <span>已复习</span>
-          </label>
-        )}
-        <div className="toolbar-actions">{actions}</div>
-      </aside>
-      {svg && (code !== "" || codeDraft !== null) && (
-        <CodePanel
-          code={code}
-          draft={codeDraft}
-          canEdit={canEditLabels}
-          onEdit={editCode}
-          onDraftChange={setCodeDraft}
-          onSave={saveCode}
-          onCancel={() => setCodeDraft(null)}
-          onDelete={() => {
-            if (canEditLabels) onCodeChange("");
-          }}
-        />
-      )}
-      <div className="viewer-canvas">
-        {svg ? (
-          <div
-            ref={viewport}
-            className={`svg-viewport ${placing ? "placing" : ""}`}
-            tabIndex={0}
-            aria-label="SVG 查看区域"
-          >
-            <div ref={surface} className="svg-surface" />
-          </div>
-        ) : (
-          <div className="empty-svg">
-            <Image size={46} strokeWidth={1.2} />
-            <p>{hasFolder ? "此目录暂无图片" : "请先新增或选择目录"}</p>
-            {admin ? (
-              <button
-                className="button"
-                disabled={!hasFolder}
-                onClick={onUpload}
-              >
-                上传 SVG
-              </button>
+            {sidebarOpen ? (
+              <PanelLeftClose size={18} />
             ) : (
-              <a className="button" href="/admin">
-                前往管理页上传
-              </a>
+              <PanelLeftOpen size={18} />
+            )}
+          </button>
+          <div className="breadcrumb" aria-live="polite">
+            {folderName && name && (
+              <>
+                <span className="path-folder" title={folderName}>
+                  {folderName}
+                </span>
+                <ChevronRight size={14} />
+              </>
+            )}
+            <strong className="file-name" title={name || folderName}>
+              {name || folderName || "CodeFlowGraph"}
+            </strong>
+          </div>
+          <div className="image-steps">
+            <button
+              className="icon-button"
+              disabled={!previous}
+              aria-label="上一张"
+              title="上一张"
+              onClick={() => previous && void onOpen(previous).catch(() => {})}
+            >
+              <ChevronLeft size={17} />
+            </button>
+            <button
+              className="icon-button"
+              disabled={!next}
+              aria-label="下一张"
+              title="下一张"
+              onClick={() => next && void onOpen(next).catch(() => {})}
+            >
+              <ChevronRight size={17} />
+            </button>
+          </div>
+        </div>
+        <div className="image-actions">
+          {hasCode && (
+            <button
+              className="button code-toggle"
+              aria-pressed={codeVisible}
+              aria-label={codeToggleText}
+              title={codeToggleText}
+              onClick={() => showCode(!codeVisible)}
+            >
+              {compact && codeVisible ? (
+                <Image size={16} />
+              ) : (
+                <Columns2 size={16} />
+              )}
+              <span>{compact && codeVisible ? "看图" : "代码"}</span>
+            </button>
+          )}
+          {admin && (
+            <>
+              <button
+                className={`button image-lock ${imageLocked ? "active" : ""}`}
+                disabled={!svg}
+                aria-pressed={imageLocked}
+                aria-label={imageLocked ? "解锁图片" : "锁定图片"}
+                title={
+                  imageLocked
+                    ? "图片已锁定，解锁后可编辑标签和代码"
+                    : "锁定图片，防止误改标签和代码"
+                }
+                onClick={() =>
+                  void onImageLockChange(!imageLocked).catch(() => {})
+                }
+              >
+                {imageLocked ? <Lock size={17} /> : <Unlock size={17} />}
+                <span>{imageLocked ? "解锁图片" : "锁定图片"}</span>
+              </button>
+              <button
+                className={`button add-label ${placing ? "active" : ""}`}
+                disabled={!svg || !canEditLabels || labels.length >= 1000}
+                aria-pressed={placing}
+                aria-label={placing ? "取消添加" : "添加标签"}
+                title={placing ? "取消添加" : "添加标签"}
+                onClick={() => {
+                  if (!canEditLabels) return;
+                  if (editor?.label.text.trim()) saveLabel();
+                  else setEditor(null);
+                  if (compact) setMobileCode(false);
+                  setPlacing(!placing);
+                }}
+              >
+                <Tag size={17} />
+                <span>{placing ? "取消添加" : "添加标签"}</span>
+              </button>
+              <button
+                className="button add-code"
+                disabled={!svg || !canEditLabels || codeDraft !== null}
+                aria-label={code ? "编辑图片代码" : "增加代码"}
+                title={code ? "编辑图片代码" : "增加代码"}
+                onClick={editCode}
+              >
+                {code ? <Pencil size={16} /> : <Code2 size={17} />}
+                <span>{code ? "编辑代码" : "增加代码"}</span>
+              </button>
+            </>
+          )}
+          {!admin && (
+            <label
+              className={`review-toggle ${reviewed ? "checked" : ""} ${!svg ? "disabled" : ""}`}
+              title={
+                reviewed ? "取消这张图片的已复习标记" : "将这张图片标记为已复习"
+              }
+            >
+              <input
+                type="checkbox"
+                checked={reviewed}
+                disabled={!svg}
+                onChange={(event) =>
+                  void onReviewChange(event.target.checked).catch(() => {})
+                }
+              />
+              <span>已复习</span>
+            </label>
+          )}
+        </div>
+        <div className="toolbar-actions">{actions}</div>
+      </header>
+      <div
+        className={`viewer-body ${compact && codeVisible ? "mobile-code" : ""}`}
+      >
+        {hasCode && (
+          <div
+            className="code-slot"
+            hidden={!codeVisible}
+            style={{ width: compact ? undefined : layout.code.width }}
+          >
+            <CodePanel
+              code={code}
+              draft={codeDraft}
+              canEdit={canEditLabels}
+              onEdit={editCode}
+              onDraftChange={setCodeDraft}
+              onSave={saveCode}
+              onCancel={() => setCodeDraft(null)}
+              onDelete={() => {
+                if (canEditLabels) onCodeChange("");
+              }}
+            />
+            {!compact && (
+              <PaneDivider label="调整代码宽度" pane={layout.code} />
             )}
           </div>
         )}
-        {canEditLabels && placing && (
-          <div className="placement-hint" role="status">
-            点击图片中的位置，输入标签文字
-            <button
-              className="icon-button"
-              aria-label="取消添加标签"
-              onClick={() => setPlacing(false)}
+        <div className="viewer-canvas" inert={compact && codeVisible}>
+          {svg ? (
+            <div
+              ref={viewport}
+              className={`svg-viewport ${placing ? "placing" : ""}`}
+              tabIndex={0}
+              aria-label="SVG 查看区域"
             >
-              <X size={17} />
-            </button>
-          </div>
-        )}
-        {error && (
-          <div className="viewer-error" role="alert">
-            {error}
-            <button
-              className="icon-button"
-              aria-label="关闭提示"
-              onClick={() => setError("")}
+              <div ref={surface} className="svg-surface" />
+            </div>
+          ) : (
+            <div className="empty-svg">
+              <Image size={46} strokeWidth={1.2} />
+              <p>
+                {folderName
+                  ? "此目录暂无图片"
+                  : admin
+                    ? "请先新增目录"
+                    : "暂无图片"}
+              </p>
+              {admin ? (
+                folderName ? (
+                  <button className="button" onClick={onUpload}>
+                    上传 SVG
+                  </button>
+                ) : sidebarOpen ? null : (
+                  <button className="button" onClick={toggleSidebar}>
+                    打开目录
+                  </button>
+                )
+              ) : (
+                <a className="button" href="/admin">
+                  前往管理页上传
+                </a>
+              )}
+            </div>
+          )}
+          {svg && (
+            <div
+              className={`zoom-controls ${toolsHidden ? "minimized" : ""}`}
+              role="group"
+              aria-label="缩放控制"
             >
-              <X size={17} />
-            </button>
-          </div>
-        )}
-        {canEditLabels && editor && (
-          <form
-            className="label-editor"
-            aria-label={editor.isNew ? "添加标签" : "编辑标签"}
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveLabel();
-            }}
-          >
-            <div className="editor-heading">
-              <label htmlFor="label-text">
-                {editor.isNew ? "添加标签" : "编辑标签"}
-              </label>
+              <div className="zoom-buttons" hidden={toolsHidden}>
+                <button
+                  className="icon-button"
+                  ref={zoomOut}
+                  disabled={!svg}
+                  aria-label="缩小图片"
+                  title="缩小图片"
+                  onClick={() => controls.current?.zoom(1 / 1.2)}
+                >
+                  <Minus size={18} />
+                </button>
+                <button
+                  className="zoom-label"
+                  disabled={!svg || zoomLocked}
+                  ref={percent}
+                  title="恢复 100%"
+                  aria-label="恢复 100%"
+                  onClick={() => controls.current?.actual()}
+                >
+                  100%
+                </button>
+                <button
+                  className="icon-button"
+                  disabled={!svg || zoomLocked}
+                  aria-label="放大图片"
+                  title="放大图片"
+                  onClick={() => controls.current?.zoom(1.2)}
+                >
+                  <Plus size={18} />
+                </button>
+              </div>
+              {admin && !toolsHidden && (
+                <>
+                  <button
+                    className={`icon-button zoom-lock ${zoomLocked ? "active" : ""}`}
+                    disabled={!svg}
+                    aria-label={zoomLocked ? "解除固定缩放" : "固定缩放"}
+                    title={zoomLocked ? "解除固定缩放" : "固定当前缩放比例"}
+                    aria-pressed={zoomLocked}
+                    onClick={() => controls.current?.setLocked(!zoomLocked)}
+                  >
+                    {zoomLocked ? <Lock size={17} /> : <Unlock size={17} />}
+                  </button>
+                  <button
+                    className="icon-button fit-button"
+                    disabled={!svg || zoomLocked}
+                    aria-label="适应宽度"
+                    title="适应宽度"
+                    onClick={() => controls.current?.fit()}
+                  >
+                    <Scan size={17} />
+                  </button>
+                  {document.fullscreenEnabled && (
+                    <button
+                      className="icon-button fullscreen-button"
+                      aria-label={
+                        fullscreen ? "退出浏览器全屏" : "进入浏览器全屏"
+                      }
+                      title={fullscreen ? "退出浏览器全屏" : "进入浏览器全屏"}
+                      onClick={() => void toggleFullscreen()}
+                    >
+                      {fullscreen ? (
+                        <Minimize size={18} />
+                      ) : (
+                        <Maximize size={18} />
+                      )}
+                    </button>
+                  )}
+                </>
+              )}
               <button
-                type="button"
+                className="icon-button minimize-tools"
+                aria-expanded={!toolsHidden}
+                aria-label={toolsHidden ? "展开缩放工具栏" : "收起缩放工具栏"}
+                title={toolsHidden ? "展开缩放工具栏" : "收起缩放工具栏"}
+                onClick={() => setToolsHidden(!toolsHidden)}
+              >
+                {toolsHidden ? (
+                  <ChevronUp size={16} />
+                ) : (
+                  <ChevronDown size={16} />
+                )}
+              </button>
+            </div>
+          )}
+          {canEditLabels && placing && (
+            <div className="placement-hint" role="status">
+              点击图片中的位置，输入标签文字
+              <button
                 className="icon-button"
-                aria-label="取消编辑标签"
-                onClick={() => setEditor(null)}
+                aria-label="取消添加标签"
+                onClick={() => setPlacing(false)}
               >
                 <X size={17} />
               </button>
             </div>
-            <textarea
-              id="label-text"
-              aria-label="标签文字"
-              value={editor.label.text}
-              autoFocus
-              maxLength={1000}
-              rows={3}
-              placeholder="输入标签文字…"
-              onChange={(e) =>
-                setEditor({
-                  ...editor,
-                  label: { ...editor.label, text: e.target.value },
-                })
-              }
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  saveLabel();
-                }
-              }}
-            />
-            <div className="editor-actions">
-              {!editor.isNew && (
-                <button
-                  type="button"
-                  className="button delete-label"
-                  onClick={() => {
-                    if (!canEditLabels) return;
-                    onLabelsChange(
-                      labels.filter((label) => label.id !== editor.label.id),
-                    );
-                    setEditor(null);
-                  }}
-                >
-                  <Trash2 size={16} />
-                  删除
-                </button>
-              )}
-              <span>拖动标签可调整位置</span>
+          )}
+          {error && (
+            <div className="viewer-error" role="alert">
+              {error}
               <button
-                type="submit"
-                className="button primary"
-                disabled={!editor.label.text.trim()}
+                className="icon-button"
+                aria-label="关闭提示"
+                onClick={() => setError("")}
               >
-                保存标签
+                <X size={17} />
               </button>
             </div>
-          </form>
-        )}
+          )}
+          {canEditLabels && editor && (
+            <form
+              className="label-editor"
+              aria-label={editor.isNew ? "添加标签" : "编辑标签"}
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveLabel();
+              }}
+            >
+              <div className="editor-heading">
+                <label htmlFor="label-text">
+                  {editor.isNew ? "添加标签" : "编辑标签"}
+                </label>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="取消编辑标签"
+                  onClick={() => setEditor(null)}
+                >
+                  <X size={17} />
+                </button>
+              </div>
+              <textarea
+                id="label-text"
+                aria-label="标签文字"
+                value={editor.label.text}
+                autoFocus
+                maxLength={1000}
+                rows={3}
+                placeholder="输入标签文字…"
+                onChange={(e) =>
+                  setEditor({
+                    ...editor,
+                    label: { ...editor.label, text: e.target.value },
+                  })
+                }
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    saveLabel();
+                  }
+                }}
+              />
+              <div className="editor-actions">
+                {!editor.isNew && (
+                  <button
+                    type="button"
+                    className="button delete-label"
+                    onClick={() => {
+                      if (!canEditLabels) return;
+                      onLabelsChange(
+                        labels.filter((label) => label.id !== editor.label.id),
+                      );
+                      setEditor(null);
+                    }}
+                  >
+                    <Trash2 size={16} />
+                    删除
+                  </button>
+                )}
+                <span>拖动标签可调整位置</span>
+                <button
+                  type="submit"
+                  className="button primary"
+                  disabled={!editor.label.text.trim()}
+                >
+                  保存标签
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </div>
     </main>
   );

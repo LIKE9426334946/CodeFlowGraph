@@ -11,6 +11,35 @@ import type {
 
 type OpenResult = { gallery: Gallery; image: Content | null };
 type SaveResult = { gallery: Gallery; image: ImageSummary };
+
+// Keep this page on its own drawing, even when another tab has selected a
+// different image. A row operation can also return updates from that tab.
+async function resolveSelection(
+  next: Gallery,
+  current: Content | null,
+  folderId: string | null,
+) {
+  const retained =
+    current && next.images.find((item) => item.id === current.id);
+  const selectedId =
+    retained?.folderId ??
+    (next.folders.some((folder) => folder.id === folderId)
+      ? folderId
+      : next.activeFolderId);
+  const summary =
+    retained ??
+    next.images.find(
+      (item) => item.id === next.activeImageId && item.folderId === selectedId,
+    ) ??
+    next.images.find((item) => item.folderId === selectedId);
+  const image = !summary
+    ? null
+    : current?.id === summary.id && current.revision === summary.revision
+      ? current
+      : await api<Content>(`/images/${summary.id}`);
+  return { image, selectedId };
+}
+
 export function useContent(beforeChange: () => void) {
   const [content, setContent] = useState<Content | null>(null);
   const [gallery, setGallery] = useState<Gallery | null>(null);
@@ -54,6 +83,17 @@ export function useContent(beforeChange: () => void) {
     },
     [setCatalog],
   );
+  const applyGallery = useCallback(
+    async (next: Gallery) => {
+      const { image, selectedId } = await resolveSelection(
+        next,
+        current.current,
+        selectedFolder.current,
+      );
+      install(next, image, selectedId);
+    },
+    [install],
+  );
   useEffect(() => {
     let live = true,
       fetching = false;
@@ -71,31 +111,11 @@ export function useContent(beforeChange: () => void) {
       try {
         const next = await api<Gallery>("/gallery");
         if (next.revision === catalog.current?.revision) return;
-        const old = current.current;
-        const selectedId = next.folders.some(
-          (folder) => folder.id === selectedFolder.current,
-        )
-          ? selectedFolder.current
-          : next.activeFolderId;
-        const id =
-          old &&
-          next.images.some(
-            (item) => item.id === old.id && item.folderId === selectedId,
-          )
-            ? old.id
-            : next.images.find(
-                (item) =>
-                  item.id === next.activeImageId &&
-                  item.folderId === selectedId,
-              )?.id ||
-              next.images.find((item) => item.folderId === selectedId)?.id ||
-              null;
-        const summary = next.images.find((item) => item.id === id);
-        const image = !id
-          ? null
-          : old?.id === id && old.revision === summary?.revision
-            ? old
-            : await api<Content>(`/images/${id}`);
+        const { image, selectedId } = await resolveSelection(
+          next,
+          current.current,
+          selectedFolder.current,
+        );
         if (
           live &&
           !acting.current &&
@@ -230,71 +250,47 @@ export function useContent(beforeChange: () => void) {
       }),
     [runAction, install],
   );
-  const rename = useCallback(
-    (name: string) =>
+  // Row actions can target a different image without opening it. A draft
+  // flush may have advanced the revision of the currently open image.
+  const patchImage = useCallback(
+    (
+      target: ImageSummary,
+      patch: Partial<
+        Pick<ImageSummary, "name" | "folderId" | "locked" | "reviewed">
+      >,
+    ) =>
       runAction(async () => {
-        const image = current.current;
-        if (!image) return;
-        const result = await api<SaveResult>(`/images/${image.id}`, {
+        const active = current.current;
+        const same = active?.id === target.id;
+        const result = await api<SaveResult>(`/images/${target.id}`, {
           method: "PATCH",
-          body: JSON.stringify({ revision: image.revision, name }),
+          body: JSON.stringify({
+            revision: same ? active.revision : target.revision,
+            ...patch,
+          }),
         });
-        install(result.gallery, { ...image, ...result.image });
+        if (same) install(result.gallery, { ...active, ...result.image });
+        else await applyGallery(result.gallery);
       }),
-    [runAction, install],
+    [runAction, install, applyGallery],
   );
   const remove = useCallback(
-    () =>
+    (target: ImageSummary) =>
       runAction(async () => {
-        const image = current.current;
-        if (!image) return;
-        const result = await api<{ gallery: Gallery }>(`/images/${image.id}`, {
-          method: "DELETE",
-          body: JSON.stringify({ revision: image.revision }),
-        });
-        const nextId = result.gallery.images.find(
-          (item) => item.folderId === image.folderId,
-        )?.id;
-        const next = nextId ? await api<Content>(`/images/${nextId}`) : null;
-        install(result.gallery, next, image.folderId);
+        const active = current.current;
+        const same = active?.id === target.id;
+        const { gallery } = await api<{ gallery: Gallery }>(
+          `/images/${target.id}`,
+          {
+            method: "DELETE",
+            body: JSON.stringify({
+              revision: same ? active.revision : target.revision,
+            }),
+          },
+        );
+        await applyGallery(gallery);
       }),
-    [runAction, install],
-  );
-  const setLocked = useCallback(
-    (locked: boolean) =>
-      runAction(async () => {
-        const image = current.current;
-        if (!image) return;
-        const result = await api<SaveResult>(`/images/${image.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ revision: image.revision, locked }),
-        });
-        install(result.gallery, { ...image, ...result.image });
-      }),
-    [runAction, install],
-  );
-  const openFolder = useCallback(
-    (id: string) =>
-      runAction(async () => {
-        const result = await api<OpenResult>(`/folders/${id}/open`, {
-          method: "POST",
-        });
-        install(result.gallery, result.image, id);
-      }),
-    [runAction, install],
-  );
-  const setReviewed = useCallback(
-    (reviewed: boolean) =>
-      runAction(async () => {
-        const image = current.current;
-        if (!image) return;
-        const result = await api<SaveResult>(`/images/${image.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ revision: image.revision, reviewed }),
-        });
-        install(result.gallery, { ...image, ...result.image });
-      }),
-    [runAction, install],
+    [runAction, applyGallery],
   );
   const createFolder = useCallback(
     (input: FolderInput) =>
@@ -314,9 +310,9 @@ export function useContent(beforeChange: () => void) {
           method: "PATCH",
           body: JSON.stringify({ ...input, revision }),
         });
-        install(result.gallery, current.current, selectedFolder.current);
+        await applyGallery(result.gallery);
       }),
-    [runAction, install],
+    [runAction, applyGallery],
   );
   const deleteFolder = useCallback(
     (id: string, revision: number) =>
@@ -325,25 +321,9 @@ export function useContent(beforeChange: () => void) {
           method: "DELETE",
           body: JSON.stringify({ revision }),
         });
-        const next = result.gallery.activeImageId
-          ? await api<Content>(`/images/${result.gallery.activeImageId}`)
-          : null;
-        install(result.gallery, next);
+        await applyGallery(result.gallery);
       }),
-    [runAction, install],
-  );
-  const move = useCallback(
-    (folderId: string) =>
-      runAction(async () => {
-        const image = current.current;
-        if (!image) return;
-        const result = await api<SaveResult>(`/images/${image.id}`, {
-          method: "PATCH",
-          body: JSON.stringify({ revision: image.revision, folderId }),
-        });
-        install(result.gallery, { ...image, ...result.image });
-      }),
-    [runAction, install],
+    [runAction, applyGallery],
   );
   useEffect(() => {
     clearTimeout(timer.current);
@@ -400,14 +380,10 @@ export function useContent(beforeChange: () => void) {
     setEditing,
     open,
     add,
-    rename,
+    patchImage,
     remove,
-    setLocked,
-    setReviewed,
-    openFolder,
     createFolder,
     editFolder,
     deleteFolder,
-    move,
   };
 }

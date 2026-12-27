@@ -1,396 +1,442 @@
-import { useEffect, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Folder,
+  FolderOpen,
   FolderPlus,
-  Image,
+  FileImage,
   Lock,
-  Pencil,
-  Plus,
-  Trash2,
+  Search,
   X,
+  LocateFixed,
+  Plus,
 } from "lucide-react";
-import type { Content, FolderInput, Gallery } from "../types";
-
-const imageNameOrder = new Intl.Collator("zh-CN", {
-  numeric: true,
-  sensitivity: "base",
-});
+import type { ImageSummary } from "../types";
+import {
+  readPreference,
+  writePreference,
+  type Group,
+  type WorkspaceLayout,
+} from "../lib/workspace";
+import { PaneDivider } from "./PaneDivider";
+import {
+  MoreButton,
+  RowMenu,
+  LibraryDialog,
+  type LibraryActions,
+  type Edit,
+  type Menu,
+} from "./LibraryActions";
 
 type Props = {
-  gallery: Gallery;
+  groups: Group[];
   folderId: string | null;
-  folderCollapsed: boolean;
-  current: Content | null;
-  admin: boolean;
+  current?: ImageSummary;
   onOpen: (id: string) => Promise<void>;
-  onAdd: () => void;
-  onRename: (name: string) => Promise<void>;
-  onDelete: () => Promise<void>;
-  onToggleFolder: (id: string) => Promise<void>;
-  onCreateFolder: (input: FolderInput) => Promise<void>;
-  onEditFolder: (
-    id: string,
-    revision: number,
-    input: FolderInput,
-  ) => Promise<void>;
-  onDeleteFolder: (id: string, revision: number) => Promise<void>;
-  onMove: (folderId: string) => Promise<void>;
+  actions?: LibraryActions;
+  layout: WorkspaceLayout;
 };
-type FolderDraft = FolderInput & { id?: string; revision?: number };
+
+function toggle(ids: Set<string>, id: string) {
+  const next = new Set(ids);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  return next;
+}
+
 export function ImageLibrary({
-  gallery,
+  groups,
   folderId,
-  folderCollapsed,
   current,
-  admin,
   onOpen,
-  onAdd,
-  onRename,
-  onDelete,
-  onToggleFolder,
-  onCreateFolder,
-  onEditFolder,
-  onDeleteFolder,
-  onMove,
+  actions,
+  layout,
 }: Props) {
-  const [renaming, setRenaming] = useState(false),
-    [name, setName] = useState("");
-  const [draft, setDraft] = useState<FolderDraft | null>(null);
-  const [moving, setMoving] = useState(false),
-    [destination, setDestination] = useState("");
-  const selected = gallery.folders.find((folder) => folder.id === folderId);
-  useEffect(() => {
-    setRenaming(false);
-    setMoving(false);
-  }, [current?.id, current?.folderId]);
-  useEffect(() => {
-    setDraft(null);
-  }, [folderId]);
+  const { compact, sidebarOpen, nav, closeDrawer } = layout;
+  const key = actions ? "admin.tree" : "display.tree";
+  const list = useRef<HTMLElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const dismiss = useCallback(() => setMenu(null), []);
+  const [edit, setEdit] = useState<Edit | null>(null);
+  const [query, setQuery] = useState("");
+  const filter = query.trim().toLocaleLowerCase();
+  const [foldedMatches, setFoldedMatches] = useState(new Set<string>());
+  const [expanded, setExpanded] = useState(() => {
+    const saved = readPreference(key);
+    const valid = new Set(groups.map((g) => g.folder.id));
+    if (
+      Array.isArray(saved) &&
+      (saved.length === 0 || saved.some((id) => valid.has(id)))
+    )
+      return new Set<string>(saved.filter((id) => valid.has(id)));
+    return new Set(folderId ? [folderId] : []);
+  });
+  const [initialTop] = useState(() => readPreference(key + ".scroll"));
+  const scrollTop = useRef(typeof initialTop === "number" ? initialTop : 0);
+  const selection = current?.id ?? folderId;
+  const previous = useRef({ selection, folderId });
+  const lastFilter = useRef("");
+  const selectedInSearch = useRef(false);
+  const wasOpen = useRef(false);
+  const reveal = useRef(initialTop === null);
+  const matches = (s: string) => s.toLocaleLowerCase().includes(filter);
+  const visible = groups
+    .map((group) => {
+      const items =
+        filter && !matches(group.folder.name)
+          ? group.images.filter((item) => matches(item.name))
+          : group.images;
+      return { group, items };
+    })
+    .filter(
+      ({ group, items }) =>
+        !filter || items.length || matches(group.folder.name),
+    );
+
+  function search(value: string) {
+    if (!value.trim() && selectedInSearch.current) {
+      selectedInSearch.current = false;
+      reveal.current = true;
+    }
+    setQuery(value);
+    setFoldedMatches(new Set());
+  }
+  function expandAll(open: boolean) {
+    const ids = new Set(visible.map(({ group }) => group.folder.id));
+    if (filter) setFoldedMatches(open ? new Set() : ids);
+    else setExpanded(open ? ids : new Set());
+  }
+  function locate() {
+    search("");
+    if (folderId) setExpanded((prev) => new Set(prev).add(folderId));
+    reveal.current = true;
+  }
+  useLayoutEffect(() => {
+    writePreference(key, [...expanded]);
+  }, [key, expanded]);
+  // The list never remounts on image changes. Only scroll when the new
+  // selection is offscreen (e.g. next/previous, upload, or move).
+  useLayoutEffect(() => {
+    if (
+      previous.current.selection !== selection ||
+      previous.current.folderId !== folderId
+    ) {
+      previous.current = { selection, folderId };
+      reveal.current = true;
+      if (folderId) {
+        if (filter) {
+          selectedInSearch.current = true;
+          const match = visible.find(
+            (v) =>
+              v.group.folder.id === folderId &&
+              (!current || v.items.some((i) => i.id === current.id)),
+          );
+          if (!match || foldedMatches.has(folderId)) {
+            locate();
+            return;
+          }
+        }
+        if (!expanded.has(folderId)) {
+          setExpanded((prev) => new Set(prev).add(folderId));
+          return;
+        }
+      }
+    }
+    const el = list.current;
+    const opened = !wasOpen.current && sidebarOpen;
+    wasOpen.current = sidebarOpen;
+    if (!el || !sidebarOpen) return;
+    if (opened && compact) closeButton.current?.focus({ preventScroll: true });
+    if (filter !== lastFilter.current || opened) {
+      el.scrollTop = filter ? 0 : scrollTop.current;
+      lastFilter.current = filter;
+    }
+    if (reveal.current) {
+      reveal.current = false;
+      const row = el.querySelector<HTMLElement>(
+        current ? ".image-item.selected" : ".folder-item.selected",
+      );
+      row?.scrollIntoView({ block: "nearest" });
+    }
+  });
+  useLayoutEffect(() => {
+    if (!sidebarOpen) dismiss();
+  }, [sidebarOpen, dismiss]);
+
   return (
-    <section className="image-library" aria-label="已保存图片">
-      <div className="library-heading">
-        <strong>目录</strong>
-        <small>{gallery.folders.length}</small>
-      </div>
-      {admin && (
-        <button
-          className="button library-add"
-          aria-label="新增目录"
-          onClick={() => setDraft({ name: "", description: "" })}
-        >
-          <FolderPlus size={17} />
-          <span>新增目录</span>
-        </button>
+    <>
+      {compact && sidebarOpen && (
+        <div className="drawer-scrim" onClick={closeDrawer} />
       )}
-      {admin && draft && (
-        <form
-          className="image-name-form folder-form"
-          aria-label={draft.id ? "编辑目录" : "新增目录"}
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              const input = {
-                name: draft.name.trim(),
-                description: draft.description.trim(),
-              };
-              if (draft.id)
-                await onEditFolder(draft.id, draft.revision!, input);
-              else await onCreateFolder(input);
-              setDraft(null);
-            } catch {
-              /* Keep the draft; the page shows the save error. */
-            }
-          }}
-        >
-          <label htmlFor="folder-name">目录名称</label>
+      <aside
+        className="viewer-tools"
+        id="viewer-sidebar"
+        aria-label="图片目录"
+        hidden={!sidebarOpen}
+        style={{ width: compact ? undefined : nav.width }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            if (query) search("");
+            else if (compact) closeDrawer();
+          }
+        }}
+      >
+        <div className="brand">
+          <img alt="" src="/favicon.svg" width="24" height="24" />
+          <strong>CodeFlowGraph</strong>
+          {actions && (
+            <button
+              className="icon-button"
+              aria-label="新增目录"
+              title="新增目录"
+              onClick={() => setEdit({ kind: "folder" })}
+            >
+              <FolderPlus size={18} />
+            </button>
+          )}
+          {compact && (
+            <button
+              ref={closeButton}
+              className="icon-button"
+              aria-label="隐藏侧边栏"
+              onClick={closeDrawer}
+            >
+              <X size={19} />
+            </button>
+          )}
+        </div>
+        <div className="library-search">
+          <Search size={16} />
           <input
-            id="folder-name"
-            autoFocus
-            maxLength={150}
-            value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+            aria-label="搜索目录或图片"
+            placeholder="搜索目录或图片"
+            value={query}
+            onChange={(e) => search(e.target.value)}
           />
-          <label htmlFor="folder-description">简短说明（选填）</label>
-          <textarea
-            id="folder-description"
-            rows={3}
-            maxLength={200}
-            value={draft.description}
-            placeholder="例如：经典图像分割网络"
-            onChange={(e) =>
-              setDraft({ ...draft, description: e.target.value })
-            }
-          />
+          {query && (
+            <button
+              className="icon-button"
+              aria-label="清空搜索"
+              onClick={() => search("")}
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+        <div className="library-heading">
+          <strong>{filter ? "搜索结果" : "目录"}</strong>
+          <span>{visible.length}</span>
           <div>
             <button
-              className="button primary"
-              type="submit"
-              disabled={!draft.name.trim()}
+              className="icon-button"
+              disabled={!folderId}
+              aria-label="定位当前图片"
+              title="定位当前图片"
+              onClick={locate}
             >
-              保存目录
+              <LocateFixed size={16} />
             </button>
             <button
               className="icon-button"
-              type="button"
-              aria-label="取消编辑目录"
-              onClick={() => setDraft(null)}
+              aria-label="全部展开"
+              title="全部展开"
+              onClick={() => expandAll(true)}
             >
-              <X size={16} />
+              <ChevronsUpDown size={16} />
+            </button>
+            <button
+              className="icon-button"
+              aria-label="全部折叠"
+              title="全部折叠"
+              onClick={() => expandAll(false)}
+            >
+              <ChevronsDownUp size={16} />
             </button>
           </div>
-        </form>
-      )}
-      <nav className="folder-list" aria-label="目录列表">
-        {gallery.folders.map((folder) => {
-          const images = gallery.images
-            .filter((image) => image.folderId === folder.id)
-            .sort((a, b) => imageNameOrder.compare(a.name, b.name));
-          const active = folder.id === folderId;
-          const expanded = active && !folderCollapsed;
-          return (
-            <div className="folder-group" key={folder.id}>
-              <button
-                className={`folder-item ${active ? "selected" : ""}`}
-                aria-label={`打开目录：${folder.name}`}
-                aria-expanded={expanded}
-                title={`${expanded ? "折叠" : "展开"}目录：${folder.name}`}
-                onClick={() => void onToggleFolder(folder.id).catch(() => {})}
-              >
-                {expanded ? (
-                  <ChevronDown size={15} />
-                ) : (
-                  <ChevronRight size={15} />
-                )}
-                <span>{folder.name}</span>
-                <small>{images.length}</small>
-              </button>
-              {expanded && (
-                <div className="folder-content">
-                  {folder.description && (
-                    <p className="folder-description">{folder.description}</p>
-                  )}
-                  <nav className="image-list" aria-label="图片列表">
-                    {images.map((image) => (
-                      <button
-                        key={image.id}
-                        className={`image-item ${image.id === current?.id ? "selected" : ""} ${image.reviewed ? "reviewed" : ""}`}
-                        title={`${image.name} · ${image.labelCount} 个标签${image.locked ? " · 已锁定" : ""}${image.reviewed ? " · 已复习" : ""}`}
-                        aria-label={`打开图片：${image.name}`}
-                        aria-pressed={image.id === current?.id}
-                        onClick={() => void onOpen(image.id).catch(() => {})}
-                      >
-                        {admin && image.locked ? (
-                          <Lock size={15} aria-label="图片已锁定" />
-                        ) : (
-                          <Image size={15} />
-                        )}
-                        <span>{image.name}</span>
-                        {image.reviewed && (
-                          <Check
-                            size={14}
-                            className="reviewed-mark"
-                            aria-label="已复习"
-                          />
-                        )}
-                      </button>
-                    ))}
-                    {!images.length && (
-                      <p className="library-empty">此目录暂无图片</p>
-                    )}
-                  </nav>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {!gallery.folders.length && (
-          <p className="library-empty">{admin ? "请先新增目录" : "暂无目录"}</p>
-        )}
-      </nav>
-      {admin && selected && (
-        <div className="image-manage-actions folder-manage-actions">
-          <button
-            className="button"
-            aria-label="编辑目录"
-            title="修改目录名称和说明"
-            onClick={() => setDraft({ ...selected })}
-          >
-            <Pencil size={14} />
-            <span>编辑目录</span>
-          </button>
-          <button
-            className="button delete-image"
-            aria-label="删除目录"
-            title="删除当前目录"
-            onClick={() => {
-              const count = gallery.images.filter(
-                (image) => image.folderId === selected.id,
-              ).length;
-              const message = count
-                ? `确定删除目录「${selected.name}」及其中的 ${count} 张图片和全部标签吗？此操作无法撤销。`
-                : `确定删除空目录「${selected.name}」吗？`;
-              if (window.confirm(message))
-                void onDeleteFolder(selected.id, selected.revision).catch(
-                  () => {},
-                );
-            }}
-          >
-            <Trash2 size={14} />
-            <span>删除目录</span>
-          </button>
         </div>
-      )}
-      {admin && (
-        <button
-          className="button library-add"
-          aria-label="添加 SVG"
-          title={selected ? `添加到「${selected.name}」` : "请先新增或选择目录"}
-          disabled={!selected}
-          onClick={onAdd}
+        <nav
+          className="folder-list"
+          aria-label="目录列表"
+          ref={list}
+          onScroll={(e) => {
+            dismiss();
+            if (!filter && sidebarOpen) {
+              scrollTop.current = e.currentTarget.scrollTop;
+              writePreference(key + ".scroll", scrollTop.current);
+            }
+          }}
         >
-          <Plus size={17} />
-          <span>添加 SVG</span>
-        </button>
-      )}
-      {admin && current && (
-        <>
-          {renaming ? (
-            <form
-              className="image-name-form"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                try {
-                  await onRename(name.trim());
-                  setRenaming(false);
-                } catch {
-                  /* The page shows the save error. */
-                }
-              }}
-            >
-              <label htmlFor="image-name">图片名称</label>
-              <input
-                id="image-name"
-                value={name}
-                autoFocus
-                maxLength={150}
-                onChange={(e) => setName(e.target.value)}
-              />
-              <div>
-                <button
-                  className="button primary"
-                  type="submit"
-                  disabled={!name.trim()}
+          {visible.map(({ group, items }) => {
+            const { folder, images, reviewed } = group;
+            const open = filter
+              ? !foldedMatches.has(folder.id)
+              : expanded.has(folder.id);
+            const active = folder.id === folderId;
+            const menuOpen = menu?.group.folder.id === folder.id && !menu.image;
+            return (
+              <div className="folder-group" key={folder.id}>
+                <div
+                  className={`tree-row folder-row ${active ? "active" : ""}`}
                 >
-                  保存名称
-                </button>
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label="取消重命名"
-                  onClick={() => setRenaming(false)}
-                >
-                  <X size={16} />
-                </button>
+                  <button
+                    className={`folder-item ${active ? "selected" : ""}`}
+                    aria-label={`打开目录：${folder.name}`}
+                    aria-expanded={open}
+                    aria-describedby={"progress-" + folder.id}
+                    title={folder.name}
+                    onClick={() =>
+                      filter
+                        ? setFoldedMatches(toggle(foldedMatches, folder.id))
+                        : setExpanded(toggle(expanded, folder.id))
+                    }
+                  >
+                    {open ? (
+                      <ChevronDown size={14} />
+                    ) : (
+                      <ChevronRight size={14} />
+                    )}
+                    {open ? <FolderOpen size={16} /> : <Folder size={16} />}
+                    <span>{folder.name}</span>
+                    <small
+                      id={"progress-" + folder.id}
+                      title={`已复习 ${reviewed} 张，共 ${images.length} 张`}
+                    >
+                      {reviewed} / {images.length}
+                    </small>
+                  </button>
+                  {actions && (
+                    <MoreButton
+                      group={group}
+                      showMenu={setMenu}
+                      open={menuOpen}
+                    />
+                  )}
+                </div>
+                {open && (
+                  <div className="folder-content">
+                    {folder.description && (
+                      <p
+                        className="folder-description"
+                        title={folder.description}
+                      >
+                        {folder.description}
+                      </p>
+                    )}
+                    <ImageRows
+                      group={group}
+                      items={items}
+                      currentId={active ? current?.id : undefined}
+                      menuId={
+                        menu?.group === group ? menu.image?.id : undefined
+                      }
+                      onMenu={actions ? setMenu : undefined}
+                      onOpen={onOpen}
+                    />
+                    {!images.length &&
+                      (actions ? (
+                        <button
+                          className="empty-upload"
+                          onClick={() => actions.chooseFile(folder.id)}
+                        >
+                          <Plus size={15} />
+                          添加 SVG
+                        </button>
+                      ) : (
+                        <p className="library-empty">此目录暂无图片</p>
+                      ))}
+                  </div>
+                )}
               </div>
-            </form>
-          ) : (
-            <div className="image-manage-actions">
-              <button
-                className="button"
-                aria-label="重命名图片"
-                title="重命名图片"
-                onClick={() => {
-                  setName(current.name);
-                  setRenaming(true);
-                }}
-              >
-                <Pencil size={15} />
-                <span>命名</span>
-              </button>
-              <button
-                className="button delete-image"
-                aria-label="删除图片"
-                title="删除图片"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `确定删除「${current.name}」及其全部标签吗？`,
-                    )
-                  )
-                    void onDelete().catch(() => {});
-                }}
-              >
-                <Trash2 size={15} />
-                <span>删除</span>
-              </button>
-            </div>
+            );
+          })}
+          {!visible.length && (
+            <p className="library-empty">
+              {filter
+                ? "没有匹配的目录或图片"
+                : actions
+                  ? "点击上方按钮新增目录"
+                  : "暂无目录"}
+            </p>
           )}
-          {moving ? (
-            <form
-              className="image-name-form"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                try {
-                  await onMove(destination);
-                  setMoving(false);
-                } catch {
-                  /* The page shows the save error. */
-                }
-              }}
-            >
-              <label htmlFor="destination-folder">目标目录</label>
-              <select
-                id="destination-folder"
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-              >
-                {gallery.folders
-                  .filter((folder) => folder.id !== current.folderId)
-                  .map((folder) => (
-                    <option key={folder.id} value={folder.id}>
-                      {folder.name}
-                    </option>
-                  ))}
-              </select>
-              <div>
-                <button
-                  className="button primary"
-                  type="submit"
-                  disabled={!destination}
-                >
-                  确认移动
-                </button>
-                <button
-                  className="icon-button"
-                  type="button"
-                  aria-label="取消移动图片"
-                  onClick={() => setMoving(false)}
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </form>
-          ) : (
-            gallery.folders.length > 1 && (
-              <button
-                className="button move-image"
-                onClick={() => {
-                  setDestination(
-                    gallery.folders.find(
-                      (folder) => folder.id !== current.folderId,
-                    )!.id,
-                  );
-                  setMoving(true);
-                }}
-              >
-                移动图片
-              </button>
-            )
-          )}
-        </>
+        </nav>
+        {!compact && <PaneDivider label="调整目录宽度" pane={nav} />}
+        {actions && menu && (
+          <RowMenu
+            actions={actions}
+            menu={menu}
+            close={dismiss}
+            allowMove={groups.length > 1}
+            edit={setEdit}
+          />
+        )}
+      </aside>
+      {actions && edit && (
+        <LibraryDialog
+          actions={actions}
+          edit={edit}
+          groups={groups}
+          close={() => setEdit(null)}
+        />
       )}
-    </section>
+    </>
   );
 }
+
+// Resizing either pane should not rebuild every image button in a long list.
+const ImageRows = memo(function ImageRows({
+  group,
+  items,
+  currentId,
+  menuId,
+  onMenu,
+  onOpen,
+}: {
+  group: Group;
+  items: ImageSummary[];
+  currentId?: string;
+  menuId?: string;
+  onMenu?: (menu: Menu | null) => void;
+  onOpen: Props["onOpen"];
+}) {
+  return items.map((image) => {
+    const selected = image.id === currentId;
+    return (
+      <div
+        key={image.id}
+        className={`tree-row image-row ${selected ? "active" : ""} ${image.reviewed ? "done" : ""}`}
+      >
+        <button
+          className={`image-item ${selected ? "selected" : ""} ${image.reviewed ? "reviewed" : ""}`}
+          aria-label={`打开图片：${image.name}`}
+          aria-pressed={selected}
+          title={`${image.name} · ${image.labelCount} 个标签${image.locked ? " · 已锁定" : ""}${image.reviewed ? " · 已复习" : ""}`}
+          onClick={() => void onOpen(image.id).catch(() => {})}
+        >
+          {onMenu && image.locked ? (
+            <Lock size={14} aria-label="图片已锁定" />
+          ) : (
+            <FileImage size={15} />
+          )}
+          <span>{image.name}</span>
+          {image.reviewed && (
+            <Check size={15} className="reviewed-mark" aria-label="已复习" />
+          )}
+        </button>
+        {onMenu && (
+          <MoreButton
+            group={group}
+            image={image}
+            showMenu={onMenu}
+            open={menuId === image.id}
+          />
+        )}
+      </div>
+    );
+  });
+});
