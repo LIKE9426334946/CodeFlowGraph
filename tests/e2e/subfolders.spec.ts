@@ -38,24 +38,85 @@ async function upload(page: Page, target: string, name: string) {
   await expect(page.locator(".image-item.selected")).toHaveText(name);
 }
 
-let rootId: string | undefined;
-test.beforeEach(async ({ page }) => {
-  rootId = undefined;
-  const root = await page.request.post("/api/folders", {
-    data: { name: "网络结构" },
+const roots = new Set<string>();
+async function createFolder(
+  page: Page,
+  name: string,
+  parentId: string | null = null,
+) {
+  const response = await page.request.post("/api/folders", {
+    data: { name, parentId },
   });
-  expect(root.ok()).toBeTruthy();
-  rootId = (await root.json()).gallery.activeFolderId;
+  expect(response.ok()).toBeTruthy();
+  const id: string = (await response.json()).gallery.activeFolderId;
+  if (!parentId) roots.add(id);
+  return id;
+}
+
+test.beforeEach(async ({ page }) => {
+  roots.clear();
+  await createFolder(page, "网络结构");
 });
 
 test.afterEach(async ({ page }) => {
-  const root = (await gallery(page)).folders.find((f) => f.id === rootId);
-  if (root) {
+  for (const root of (await gallery(page)).folders) {
+    if (!roots.has(root.id)) continue;
     const response = await page.request.delete("/api/folders/" + root.id, {
       data: { revision: root.revision, recursive: true },
     });
     expect(response.ok()).toBeTruthy();
   }
+});
+
+test("folders and images share natural name order at each level", async ({
+  page,
+}) => {
+  await createFolder(page, "10 章节");
+  await createFolder(page, "2 章节");
+  const root = await createFolder(page, "00 章节");
+  await createFolder(page, "10 模块", root);
+  const child = await createFolder(page, "01 模块", root);
+  await createFolder(page, "03 细节", child);
+  await page.goto("/admin");
+  await upload(page, "01 模块", "00 细节");
+  await upload(page, "00 章节", "00 模块");
+  await upload(page, "00 章节", "02 模块");
+  const rows = page
+    .locator(".folder-list :is(.folder-item, .image-item) > span")
+    .filter({ hasText: /章节|模块|细节|网络结构/ });
+  const start = ["00 章节", "00 模块", "01 模块", "00 细节", "03 细节"];
+  const otherRoots = ["2 章节", "10 章节", "网络结构"];
+  await expect(rows).toHaveText([
+    ...start,
+    "02 模块",
+    "10 模块",
+    ...otherRoots,
+  ]);
+  await button(page, "上一张").click();
+  await expect(image(page, "00 模块")).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "上一张")).toBeDisabled();
+
+  await button(page, "图片操作：02 模块").click();
+  await command(page, "重命名图片");
+  await page.getByRole("textbox", { name: "图片名称" }).fill("12 模块");
+  await button(page, "保存名称").click();
+  await expect(rows).toHaveText([
+    ...start,
+    "10 模块",
+    "12 模块",
+    ...otherRoots,
+  ]);
+  await button(page, "目录操作：10 模块").click();
+  await command(page, "编辑目录");
+  await page.getByRole("textbox", { name: "目录名称" }).fill("13 模块");
+  await button(page, "保存目录").click();
+  const chapter = [...start, "12 模块", "13 模块"];
+  await expect(rows).toHaveText([...chapter, ...otherRoots]);
+  await page.goto("/");
+  await button(page, "全部展开").click();
+  await expect(rows).toHaveText([...chapter, ...otherRoots]);
+  await page.getByRole("textbox", { name: "搜索目录或图片" }).fill("模块");
+  await expect(rows).toHaveText(chapter);
 });
 
 test("parents and subfolders both accept uploads and keep separate navigation and progress", async ({
@@ -130,17 +191,10 @@ test("move targets use full paths, and deleting a branch requires confirmation w
   page,
 }) => {
   const root = (await gallery(page)).activeFolderId;
-  const add = async (name: string, parentId: string | null) => {
-    const r = await page.request.post("/api/folders", {
-      data: { name, parentId },
-    });
-    expect(r.ok()).toBeTruthy();
-    return (await r.json()).gallery.activeFolderId;
-  };
-  const a = await add("U-Net", root);
-  const b = await add("FCN", root);
-  await add("编码器", a);
-  const dest = await add("编码器", b);
+  const a = await createFolder(page, "U-Net", root);
+  const b = await createFolder(page, "FCN", root);
+  await createFolder(page, "编码器", a);
+  const dest = await createFolder(page, "编码器", b);
   await page.goto("/admin");
   await upload(page, "网络结构", "总览");
   await upload(page, "网络结构", "特征提取");

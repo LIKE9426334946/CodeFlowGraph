@@ -145,7 +145,7 @@ export function ImageLibrary({
           const items = visible.get(folderId);
           if (
             !items ||
-            (current && !items.some((i) => i.id === current.id)) ||
+            (current && !items.some((i) => "id" in i && i.id === current.id)) ||
             trail.some((id) => foldedMatches.has(id))
           ) {
             locate();
@@ -208,7 +208,7 @@ export function ImageLibrary({
             <span>{folder.name}</span>
             <small
               id={"progress-" + folder.id}
-              title={`已复习 ${reviewed} 张，共 ${total} 张${group.children.length ? "（含子目录）" : ""}`}
+              title={`已复习 ${reviewed} 张，共 ${total} 张${group.descendants ? "（含子目录）" : ""}`}
             >
               {reviewed} / {total}
             </small>
@@ -224,17 +224,22 @@ export function ImageLibrary({
                 {folder.description}
               </p>
             )}
-            {group.children.map(renderGroup)}
-            <ImageRows
-              group={group}
-              items={items}
-              currentId={active ? current?.id : undefined}
-              menuId={menu?.group === group ? menu.image?.id : undefined}
-              onMenu={actions ? setMenu : undefined}
-              onOpen={onOpen}
-            />
-            {!group.children.length &&
-              !total &&
+            {items.map((item) =>
+              "folder" in item ? (
+                renderGroup(item)
+              ) : (
+                <ImageRow
+                  key={item.id}
+                  group={group}
+                  image={item}
+                  selected={active && current?.id === item.id}
+                  menuOpen={menu?.image?.id === item.id}
+                  onMenu={actions ? setMenu : undefined}
+                  onOpen={onOpen}
+                />
+              ),
+            )}
+            {!group.entries.length &&
               (actions ? (
                 <button
                   className="empty-upload"
@@ -391,54 +396,50 @@ export function ImageLibrary({
 }
 
 // Resizing either pane should not rebuild every image button in a long list.
-const ImageRows = memo(function ImageRows({
+const ImageRow = memo(function ImageRow({
   group,
-  items,
-  currentId,
-  menuId,
+  image,
+  selected,
+  menuOpen,
   onMenu,
   onOpen,
 }: {
   group: Group;
-  items: ImageSummary[];
-  currentId?: string;
-  menuId?: string;
+  image: ImageSummary;
+  selected: boolean;
+  menuOpen: boolean;
   onMenu?: (menu: Menu | null) => void;
   onOpen: Props["onOpen"];
 }) {
-  return items.map((image) => {
-    const selected = image.id === currentId;
-    return (
-      <div
-        key={image.id}
-        className={`tree-row image-row ${selected ? "active" : ""} ${image.reviewed ? "done" : ""}`}
+  return (
+    <div
+      className={`tree-row image-row ${selected ? "active" : ""} ${image.reviewed ? "done" : ""}`}
+    >
+      <button
+        className={`image-item ${selected ? "selected" : ""} ${image.reviewed ? "reviewed" : ""}`}
+        aria-label={`打开图片：${image.name}`}
+        aria-pressed={selected}
+        title={`${image.name} · ${image.labelCount} 个标签${image.locked ? " · 已锁定" : ""}${image.reviewed ? " · 已复习" : ""}`}
+        onClick={() => void onOpen(image.id).catch(() => {})}
       >
-        <button
-          className={`image-item ${selected ? "selected" : ""} ${image.reviewed ? "reviewed" : ""}`}
-          aria-label={`打开图片：${image.name}`}
-          aria-pressed={selected}
-          title={`${image.name} · ${image.labelCount} 个标签${image.locked ? " · 已锁定" : ""}${image.reviewed ? " · 已复习" : ""}`}
-          onClick={() => void onOpen(image.id).catch(() => {})}
-        >
-          {onMenu && image.locked ? (
-            <Lock size={14} aria-label="图片已锁定" />
-          ) : (
-            <FileImage size={15} />
-          )}
-          <span>{image.name}</span>
-          {image.reviewed && (
-            <Check size={15} className="reviewed-mark" aria-label="已复习" />
-          )}
-        </button>
-        {onMenu && (
-          <MoreButton
-            group={group}
-            image={image}
-            showMenu={onMenu}
-            open={menuId === image.id}
-          />
+        {onMenu && image.locked ? (
+          <Lock size={14} aria-label="图片已锁定" />
+        ) : (
+          <FileImage size={15} />
         )}
-      </div>
-    );
-  });
+        <span>{image.name}</span>
+        {image.reviewed && (
+          <Check size={15} className="reviewed-mark" aria-label="已复习" />
+        )}
+      </button>
+      {onMenu && (
+        <MoreButton
+          group={group}
+          image={image}
+          showMenu={onMenu}
+          open={menuOpen}
+        />
+      )}
+    </div>
+  );
 });

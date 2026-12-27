@@ -134,7 +134,7 @@ export default function App() {
             ref={viewer}
             svg={content?.svg || null}
             folderName={group?.path}
-            hasSubfolders={!!group?.children.length}
+            hasSubfolders={!!group?.descendants}
             name={content?.name}
             labels={content?.labels || []}
             code={content?.code || ""}
