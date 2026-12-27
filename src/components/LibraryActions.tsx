@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   FolderInput,
+  FolderPlus,
   Lock,
   MoreHorizontal,
   Pencil,
@@ -20,7 +21,7 @@ export type LibraryActions = Pick<
   chooseFile: (id: string) => void;
 };
 export type Edit =
-  | { kind: "folder"; folder?: Folder }
+  | { kind: "folder"; folder?: Folder; parentId?: string }
   | { kind: "move" | "rename"; image: ImageSummary };
 type Target = { group: Group; image?: ImageSummary };
 export type Menu = Target & { anchor: HTMLButtonElement };
@@ -68,7 +69,7 @@ export function RowMenu({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const { anchor, group, image } = menu;
-  const { folder, images } = group;
+  const { folder, descendants, path, total } = group;
   useLayoutEffect(() => {
     const el = ref.current!;
     const rect = anchor.getBoundingClientRect();
@@ -166,6 +167,10 @@ export function RowMenu({
             <Plus />
             添加 SVG
           </button>
+          <button onClick={() => edit({ kind: "folder", parentId: folder.id })}>
+            <FolderPlus />
+            新增子目录
+          </button>
           <button onClick={() => edit({ kind: "folder", folder })}>
             <Pencil />
             编辑目录
@@ -173,12 +178,13 @@ export function RowMenu({
           <button
             className="danger"
             onClick={() => {
-              const message = images.length
-                ? `确定删除目录「${folder.name}」及其中的 ${images.length} 张图片、全部标签和代码吗？此操作无法撤销。`
-                : `确定删除空目录「${folder.name}」吗？`;
+              const message =
+                descendants || total
+                  ? `确定删除目录「${path}」及其中的 ${descendants ? descendants + " 个子目录、" : ""}${total} 张图片、全部标签和代码吗？此操作无法撤销。`
+                  : `确定删除空目录「${path}」吗？`;
               if (window.confirm(message))
                 void actions
-                  .deleteFolder(folder.id, folder.revision)
+                  .deleteFolder(folder.id, folder.revision, descendants > 0)
                   .catch(() => {});
             }}
           >
@@ -204,6 +210,9 @@ export function LibraryDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const folder = edit.kind === "folder" ? edit.folder : undefined;
+  const parentId =
+    edit.kind === "folder" ? (edit.parentId ?? folder?.parentId) : undefined;
+  const parent = parentId && groups.find((g) => g.folder.id === parentId);
   const [name, setName] = useState(
     edit.kind === "folder" ? (folder?.name ?? "") : edit.image.name,
   );
@@ -219,7 +228,9 @@ export function LibraryDialog({
     edit.kind === "folder"
       ? folder
         ? "编辑目录"
-        : "新增目录"
+        : parentId
+          ? "新增子目录"
+          : "新增目录"
       : edit.kind === "move"
         ? "移动图片"
         : "重命名图片";
@@ -229,7 +240,7 @@ export function LibraryDialog({
       if (edit.kind === "folder") {
         const data = { name: name.trim(), description: description.trim() };
         if (folder) await actions.editFolder(folder.id, folder.revision, data);
-        else await actions.createFolder(data);
+        else await actions.createFolder({ ...data, parentId: edit.parentId });
       } else if (edit.kind === "move") {
         await actions.patchImage(edit.image, { folderId: destination });
       } else {
@@ -282,12 +293,13 @@ export function LibraryDialog({
             <label>
               目标目录
               <select
+                title={choices.find((g) => g.folder.id === destination)?.path}
                 value={destination}
                 onChange={(e) => setDestination(e.target.value)}
               >
-                {choices.map(({ folder: f }) => (
+                {choices.map(({ folder: f, path }) => (
                   <option key={f.id} value={f.id}>
-                    {f.name}
+                    {path}
                   </option>
                 ))}
               </select>
@@ -295,6 +307,9 @@ export function LibraryDialog({
           </>
         ) : (
           <>
+            {parent && (
+              <div className="folder-parent">上级目录　{parent.path}</div>
+            )}
             <label>
               {edit.kind === "folder" ? "目录名称" : "图片名称"}
               <input

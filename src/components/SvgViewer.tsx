@@ -66,6 +66,7 @@ type Props = {
   actions: ReactNode;
   admin: boolean;
   folderName?: string;
+  hasSubfolders: boolean;
   previous?: string;
   next?: string;
   onOpen: (id: string) => Promise<void>;
@@ -90,6 +91,7 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
     actions,
     admin,
     folderName,
+    hasSubfolders,
     previous,
     next,
     onOpen,
@@ -751,7 +753,7 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
             {folderName && name && (
               <>
                 <span className="path-folder" title={folderName}>
-                  {folderName}
+                  <bdi>{folderName}</bdi>
                 </span>
                 <ChevronRight size={14} />
               </>
@@ -907,11 +909,13 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
             <div className="empty-svg">
               <Image size={46} strokeWidth={1.2} />
               <p>
-                {folderName
-                  ? "此目录暂无图片"
-                  : admin
-                    ? "请先新增目录"
-                    : "暂无图片"}
+                {hasSubfolders
+                  ? "展开子目录查看图片"
+                  : folderName
+                    ? "此目录暂无图片"
+                    : admin
+                      ? "请先新增目录"
+                      : "暂无图片"}
               </p>
               {admin ? (
                 folderName ? (
@@ -919,6 +923,12 @@ export const SvgViewer = forwardRef<SvgViewerHandle, Props>(function SvgViewer(
                     上传 SVG
                   </button>
                 ) : sidebarOpen ? null : (
+                  <button className="button" onClick={toggleSidebar}>
+                    打开目录
+                  </button>
+                )
+              ) : hasSubfolders ? (
+                !sidebarOpen && (
                   <button className="button" onClick={toggleSidebar}>
                     打开目录
                   </button>

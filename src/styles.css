@@ -319,6 +319,17 @@ svg {
   border-left: 1px solid var(--line);
   padding-left: 8px;
 }
+.folder-content .folder-content {
+  margin-left: 10px;
+  padding-left: 5px;
+}
+.folder-content .folder-item {
+  gap: 4px;
+  padding-left: 3px;
+}
+.folder-content .tree-row {
+  min-width: 152px;
+}
 .folder-description {
   margin: 3px 9px 7px;
   color: var(--muted);
@@ -444,10 +455,16 @@ svg {
   color: #58667d;
   font-size: 13px;
 }
+.folder-parent {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .library-dialog input,
 .library-dialog textarea,
 .library-dialog select {
   padding: 9px 11px;
+  min-width: 0;
   width: 100%;
   border: 1px solid #ced6e1;
   border-radius: 7px;
@@ -483,12 +500,15 @@ svg {
 }
 .breadcrumb {
   min-width: 0;
+  flex: 1;
   color: var(--muted);
   gap: 6px;
   font-size: 13px;
 }
 .breadcrumb .path-folder {
-  max-width: 40%;
+  max-width: 55%;
+  /* Keep the immediate folder visible when a long path is truncated. */
+  direction: rtl;
 }
 .breadcrumb .file-name {
   font-weight: 600;

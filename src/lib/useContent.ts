@@ -293,7 +293,7 @@ export function useContent(beforeChange: () => void) {
     [runAction, applyGallery],
   );
   const createFolder = useCallback(
-    (input: FolderInput) =>
+    (input: FolderInput & { parentId?: string }) =>
       runAction(async () => {
         const result = await api<OpenResult>("/folders", {
           method: "POST",
@@ -315,11 +315,11 @@ export function useContent(beforeChange: () => void) {
     [runAction, applyGallery],
   );
   const deleteFolder = useCallback(
-    (id: string, revision: number) =>
+    (id: string, revision: number, recursive: boolean) =>
       runAction(async () => {
         const result = await api<{ gallery: Gallery }>(`/folders/${id}`, {
           method: "DELETE",
-          body: JSON.stringify({ revision }),
+          body: JSON.stringify({ revision, recursive }),
         });
         await applyGallery(result.gallery);
       }),

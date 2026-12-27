@@ -1,4 +1,12 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Check,
   ChevronDown,
@@ -17,6 +25,7 @@ import {
 } from "lucide-react";
 import type { ImageSummary } from "../types";
 import {
+  filterGroups,
   readPreference,
   writePreference,
   type Group,
@@ -66,6 +75,11 @@ export function ImageLibrary({
   const [query, setQuery] = useState("");
   const filter = query.trim().toLocaleLowerCase();
   const [foldedMatches, setFoldedMatches] = useState(new Set<string>());
+  const trail = groups.find((g) => g.folder.id === folderId)?.trail ?? [];
+  const [changedFolder] = useState(() => {
+    const saved = readPreference(key + ".active");
+    return saved !== folderId && (saved !== null || trail.length > 1);
+  });
   const [expanded, setExpanded] = useState(() => {
     const saved = readPreference(key);
     const valid = new Set(groups.map((g) => g.folder.id));
@@ -73,8 +87,11 @@ export function ImageLibrary({
       Array.isArray(saved) &&
       (saved.length === 0 || saved.some((id) => valid.has(id)))
     )
-      return new Set<string>(saved.filter((id) => valid.has(id)));
-    return new Set(folderId ? [folderId] : []);
+      return new Set<string>([
+        ...saved.filter((id) => valid.has(id)),
+        ...(changedFolder ? trail : []),
+      ]);
+    return new Set(trail);
   });
   const [initialTop] = useState(() => readPreference(key + ".scroll"));
   const scrollTop = useRef(typeof initialTop === "number" ? initialTop : 0);
@@ -83,21 +100,12 @@ export function ImageLibrary({
   const lastFilter = useRef("");
   const selectedInSearch = useRef(false);
   const wasOpen = useRef(false);
-  const reveal = useRef(initialTop === null);
-  const matches = (s: string) => s.toLocaleLowerCase().includes(filter);
-  const visible = groups
-    .map((group) => {
-      const items =
-        filter && !matches(group.folder.name)
-          ? group.images.filter((item) => matches(item.name))
-          : group.images;
-      return { group, items };
-    })
-    .filter(
-      ({ group, items }) =>
-        !filter || items.length || matches(group.folder.name),
-    );
+  const reveal = useRef(initialTop === null || changedFolder);
+  const visible = useMemo(() => filterGroups(groups, filter), [groups, filter]);
 
+  function expandPath() {
+    setExpanded((prev) => new Set([...prev, ...trail]));
+  }
   function search(value: string) {
     if (!value.trim() && selectedInSearch.current) {
       selectedInSearch.current = false;
@@ -107,18 +115,21 @@ export function ImageLibrary({
     setFoldedMatches(new Set());
   }
   function expandAll(open: boolean) {
-    const ids = new Set(visible.map(({ group }) => group.folder.id));
+    const ids = new Set(visible.keys());
     if (filter) setFoldedMatches(open ? new Set() : ids);
     else setExpanded(open ? ids : new Set());
   }
   function locate() {
     search("");
-    if (folderId) setExpanded((prev) => new Set(prev).add(folderId));
+    expandPath();
     reveal.current = true;
   }
   useLayoutEffect(() => {
     writePreference(key, [...expanded]);
   }, [key, expanded]);
+  useLayoutEffect(() => {
+    writePreference(key + ".active", folderId);
+  }, [key, folderId]);
   // The list never remounts on image changes. Only scroll when the new
   // selection is offscreen (e.g. next/previous, upload, or move).
   useLayoutEffect(() => {
@@ -131,18 +142,18 @@ export function ImageLibrary({
       if (folderId) {
         if (filter) {
           selectedInSearch.current = true;
-          const match = visible.find(
-            (v) =>
-              v.group.folder.id === folderId &&
-              (!current || v.items.some((i) => i.id === current.id)),
-          );
-          if (!match || foldedMatches.has(folderId)) {
+          const items = visible.get(folderId);
+          if (
+            !items ||
+            (current && !items.some((i) => i.id === current.id)) ||
+            trail.some((id) => foldedMatches.has(id))
+          ) {
             locate();
             return;
           }
         }
-        if (!expanded.has(folderId)) {
-          setExpanded((prev) => new Set(prev).add(folderId));
+        if (trail.some((id) => !expanded.has(id))) {
+          expandPath();
           return;
         }
       }
@@ -167,6 +178,79 @@ export function ImageLibrary({
   useLayoutEffect(() => {
     if (!sidebarOpen) dismiss();
   }, [sidebarOpen, dismiss]);
+
+  function renderGroup(group: Group): ReactNode {
+    const { folder, total, reviewed } = group;
+    const items = visible.get(folder.id);
+    if (!items) return null;
+    const open = filter
+      ? !foldedMatches.has(folder.id)
+      : expanded.has(folder.id);
+    const active = folder.id === folderId;
+    const menuOpen = menu?.group.folder.id === folder.id && !menu.image;
+    return (
+      <div className="folder-group" key={folder.id}>
+        <div className={`tree-row folder-row ${active ? "active" : ""}`}>
+          <button
+            className={`folder-item ${active ? "selected" : ""}`}
+            aria-label={`打开目录：${folder.name}`}
+            aria-expanded={open}
+            aria-describedby={"progress-" + folder.id}
+            title={group.path}
+            onClick={() =>
+              filter
+                ? setFoldedMatches(toggle(foldedMatches, folder.id))
+                : setExpanded(toggle(expanded, folder.id))
+            }
+          >
+            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            {open ? <FolderOpen size={16} /> : <Folder size={16} />}
+            <span>{folder.name}</span>
+            <small
+              id={"progress-" + folder.id}
+              title={`已复习 ${reviewed} 张，共 ${total} 张${group.children.length ? "（含子目录）" : ""}`}
+            >
+              {reviewed} / {total}
+            </small>
+          </button>
+          {actions && (
+            <MoreButton group={group} showMenu={setMenu} open={menuOpen} />
+          )}
+        </div>
+        {open && (
+          <div className="folder-content">
+            {folder.description && (
+              <p className="folder-description" title={folder.description}>
+                {folder.description}
+              </p>
+            )}
+            {group.children.map(renderGroup)}
+            <ImageRows
+              group={group}
+              items={items}
+              currentId={active ? current?.id : undefined}
+              menuId={menu?.group === group ? menu.image?.id : undefined}
+              onMenu={actions ? setMenu : undefined}
+              onOpen={onOpen}
+            />
+            {!group.children.length &&
+              !total &&
+              (actions ? (
+                <button
+                  className="empty-upload"
+                  onClick={() => actions.chooseFile(folder.id)}
+                >
+                  <Plus size={15} />
+                  添加 SVG
+                </button>
+              ) : (
+                <p className="library-empty">此目录暂无图片</p>
+              ))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <>
@@ -231,7 +315,7 @@ export function ImageLibrary({
         </div>
         <div className="library-heading">
           <strong>{filter ? "搜索结果" : "目录"}</strong>
-          <span>{visible.length}</span>
+          <span>{visible.size}</span>
           <div>
             <button
               className="icon-button"
@@ -272,90 +356,8 @@ export function ImageLibrary({
             }
           }}
         >
-          {visible.map(({ group, items }) => {
-            const { folder, images, reviewed } = group;
-            const open = filter
-              ? !foldedMatches.has(folder.id)
-              : expanded.has(folder.id);
-            const active = folder.id === folderId;
-            const menuOpen = menu?.group.folder.id === folder.id && !menu.image;
-            return (
-              <div className="folder-group" key={folder.id}>
-                <div
-                  className={`tree-row folder-row ${active ? "active" : ""}`}
-                >
-                  <button
-                    className={`folder-item ${active ? "selected" : ""}`}
-                    aria-label={`打开目录：${folder.name}`}
-                    aria-expanded={open}
-                    aria-describedby={"progress-" + folder.id}
-                    title={folder.name}
-                    onClick={() =>
-                      filter
-                        ? setFoldedMatches(toggle(foldedMatches, folder.id))
-                        : setExpanded(toggle(expanded, folder.id))
-                    }
-                  >
-                    {open ? (
-                      <ChevronDown size={14} />
-                    ) : (
-                      <ChevronRight size={14} />
-                    )}
-                    {open ? <FolderOpen size={16} /> : <Folder size={16} />}
-                    <span>{folder.name}</span>
-                    <small
-                      id={"progress-" + folder.id}
-                      title={`已复习 ${reviewed} 张，共 ${images.length} 张`}
-                    >
-                      {reviewed} / {images.length}
-                    </small>
-                  </button>
-                  {actions && (
-                    <MoreButton
-                      group={group}
-                      showMenu={setMenu}
-                      open={menuOpen}
-                    />
-                  )}
-                </div>
-                {open && (
-                  <div className="folder-content">
-                    {folder.description && (
-                      <p
-                        className="folder-description"
-                        title={folder.description}
-                      >
-                        {folder.description}
-                      </p>
-                    )}
-                    <ImageRows
-                      group={group}
-                      items={items}
-                      currentId={active ? current?.id : undefined}
-                      menuId={
-                        menu?.group === group ? menu.image?.id : undefined
-                      }
-                      onMenu={actions ? setMenu : undefined}
-                      onOpen={onOpen}
-                    />
-                    {!images.length &&
-                      (actions ? (
-                        <button
-                          className="empty-upload"
-                          onClick={() => actions.chooseFile(folder.id)}
-                        >
-                          <Plus size={15} />
-                          添加 SVG
-                        </button>
-                      ) : (
-                        <p className="library-empty">此目录暂无图片</p>
-                      ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {!visible.length && (
+          {groups.filter((g) => g.trail.length === 1).map(renderGroup)}
+          {!visible.size && (
             <p className="library-empty">
               {filter
                 ? "没有匹配的目录或图片"

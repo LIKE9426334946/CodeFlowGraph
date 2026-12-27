@@ -151,10 +151,11 @@ function validateDescription(value = "") {
     throw new HttpError(400, "目录说明不能超过 200 个字符");
   return value.trim();
 }
-const newFolder = (name, description = "") => {
+const newFolder = (name, description = "", parentId = null) => {
   const now = new Date().toISOString();
   return {
     id: randomUUID(),
+    parentId,
     name: validateName(name, "目录"),
     description: validateDescription(description),
     revision: 1,
@@ -162,9 +163,20 @@ const newFolder = (name, description = "") => {
     updatedAt: now,
   };
 };
-const touchFolders = (folders, ids) =>
-  folders.map((folder) =>
-    ids.includes(folder.id)
+// A confirmation to delete a branch is stale if its membership changes at
+// any depth. A move within one branch must only increment each ancestor once.
+function touchFolders(folders, ids) {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const changed = new Set();
+  for (const id of ids) {
+    let folder = byId.get(id);
+    while (folder && !changed.has(folder.id)) {
+      changed.add(folder.id);
+      folder = byId.get(folder.parentId);
+    }
+  }
+  return folders.map((folder) =>
+    changed.has(folder.id)
       ? {
           ...folder,
           revision: folder.revision + 1,
@@ -172,6 +184,31 @@ const touchFolders = (folders, ids) =>
         }
       : folder,
   );
+}
+function branchIds(folders, rootId) {
+  const children = new Map();
+  for (const { id, parentId } of folders) {
+    if (parentId === null) continue;
+    if (!children.has(parentId)) children.set(parentId, []);
+    children.get(parentId).push(id);
+  }
+  const ids = new Set([rootId]);
+  for (const id of ids) {
+    for (const child of children.get(id) ?? []) ids.add(child);
+  }
+  return ids;
+}
+function checkFolderName(folders, parentId, name, exceptId) {
+  if (
+    folders.some(
+      (item) =>
+        item.id !== exceptId &&
+        item.parentId === parentId &&
+        item.name === name,
+    )
+  )
+    throw new HttpError(409, "同一层级下已存在同名目录");
+}
 const imageSummary = ({
   id,
   folderId,
@@ -269,6 +306,11 @@ export function createStore(dataDir) {
         await atomicJSON(metadataPath, migrated);
         return migrated;
       }
+      // Flat v5 galleries predate parentId. Existing folders remain roots.
+      gallery.folders = gallery.folders.map((folder) => ({
+        ...folder,
+        parentId: folder.parentId ?? null,
+      }));
       return gallery;
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
@@ -403,12 +445,13 @@ export function createStore(dataDir) {
     },
     createFolder(input) {
       return exclusive(async () => {
-        const old = await metadata(),
-          folder = newFolder(input?.name, input?.description);
-        if (old.folders.some((item) => item.name === folder.name))
-          throw new HttpError(409, "已存在同名目录");
+        const old = await metadata();
+        const parentId = input?.parentId ?? null;
+        if (parentId !== null) findFolder(old, parentId);
+        const folder = newFolder(input?.name, input?.description, parentId);
+        checkFolderName(old.folders, parentId, folder.name);
         const next = await commit(old, {
-          folders: [...old.folders, folder],
+          folders: [...touchFolders(old.folders, [parentId]), folder],
           activeFolderId: folder.id,
           activeImageId: null,
         });
@@ -420,21 +463,17 @@ export function createStore(dataDir) {
         const old = await metadata(),
           folder = findFolder(old, id);
         checkFolderRevision(folder, input);
+        if (
+          Object.hasOwn(input, "parentId") &&
+          input.parentId !== folder.parentId
+        )
+          throw new HttpError(400, "编辑目录时不能更改上级目录");
         const name = validateName(input.name, "目录"),
           description = validateDescription(input.description);
-        if (old.folders.some((item) => item.id !== id && item.name === name))
-          throw new HttpError(409, "已存在同名目录");
+        checkFolderName(old.folders, folder.parentId, name, id);
         const next = await commit(old, {
-          folders: old.folders.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  name,
-                  description,
-                  revision: item.revision + 1,
-                  updatedAt: new Date().toISOString(),
-                }
-              : item,
+          folders: touchFolders(old.folders, [id]).map((item) =>
+            item.id === id ? { ...item, name, description } : item,
           ),
         });
         return { gallery: gallerySummary(next) };
@@ -465,13 +504,26 @@ export function createStore(dataDir) {
           folder = findFolder(old, id);
         // Membership changes invalidate the confirmation, including a new upload.
         checkFolderRevision(folder, input);
-        const folders = old.folders.filter((item) => item.id !== id);
-        const removed = old.images.filter((image) => image.folderId === id);
-        const images = old.images.filter((image) => image.folderId !== id);
-        const activeFolderId =
-          old.activeFolderId === id
-            ? folders[0]?.id || null
-            : old.activeFolderId;
+        const branch = branchIds(old.folders, id);
+        // Old clients only confirm the direct images, never a whole tree.
+        if (branch.size > 1 && input.recursive !== true)
+          throw new HttpError(
+            409,
+            "此目录包含子目录，请确认删除整个目录及其内容",
+          );
+        const folders = touchFolders(
+          old.folders.filter((item) => !branch.has(item.id)),
+          [folder.parentId],
+        );
+        const removed = old.images.filter((image) =>
+          branch.has(image.folderId),
+        );
+        const images = old.images.filter(
+          (image) => !branch.has(image.folderId),
+        );
+        const activeFolderId = branch.has(old.activeFolderId)
+          ? (folder.parentId ?? folders[0]?.id ?? null)
+          : old.activeFolderId;
         const activeImageId =
           images.find(
             (image) =>

@@ -515,3 +515,148 @@ test("version 4 galleries migrate once into a default folder without losing IDs,
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("flat v5 galleries keep direct images while adding nested folders and moving images", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cfg-tree-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const initial = createStore(dir);
+  const root = (await initial.createFolder({ name: "模型" })).gallery
+    .activeFolderId;
+  const { image: original } = await initial.create({
+    folderId: root,
+    svg: { name: "总览.svg", content: svg },
+    labels: [label],
+    code: "  x = model(x)\n",
+  });
+  await initial.save(original.id, {
+    revision: 1,
+    locked: true,
+    reviewed: true,
+  });
+  const file = path.join(dir, "gallery.json");
+  const flat = JSON.parse(await readFile(file, "utf8"));
+  delete flat.folders[0].parentId;
+  await writeFile(file, JSON.stringify(flat));
+
+  const store = createStore(dir);
+  const folder = async (id) =>
+    (await store.list()).folders.find((f) => f.id === id);
+  assert.equal((await folder(root)).parentId, null);
+  assert.equal((await store.list()).activeImageId, original.id);
+  const create = async (name, parentId) =>
+    (await store.createFolder({ name, parentId })).gallery.activeFolderId;
+  await assert.rejects(create("孤立目录", "missing"), { status: 404 });
+  const child = await create("编码器", root);
+  await assert.rejects(create(" 编码器 ", root), { status: 409 });
+  const sibling = await create("解码器", root);
+  const deep = await create("细节", child);
+  const other = await create("细节", sibling);
+  assert.equal((await folder(other)).parentId, sibling);
+  await assert.rejects(
+    store.saveFolder(child, {
+      revision: (await folder(child)).revision,
+      name: "解码器",
+    }),
+    { status: 409 },
+  );
+  await assert.rejects(
+    store.saveFolder(root, {
+      revision: (await folder(root)).revision,
+      name: "模型",
+      parentId: deep,
+    }),
+    { status: 400 },
+  );
+  await store.saveFolder(child, {
+    revision: (await folder(child)).revision,
+    name: "主干",
+    description: "特征提取",
+  });
+  const { image: extra } = await store.create({
+    folderId: deep,
+    svg: { name: "细节.svg", content: svg },
+  });
+  assert.equal((await store.openFolder(root)).image.id, original.id);
+  assert.equal((await store.openFolder(child)).image, null);
+  assert.equal((await store.openFolder(deep)).image.id, extra.id);
+  await store.save(original.id, { revision: 2, folderId: child });
+  await store.create({
+    folderId: root,
+    svg: { name: "新总览.svg", content: svg },
+  });
+  await store.open(original.id);
+  const restarted = createStore(dir);
+  const saved = await restarted.list();
+  assert.equal(saved.activeFolderId, child);
+  assert.equal(saved.folders.find((f) => f.id === child).parentId, root);
+  assert.equal(saved.folders.find((f) => f.id === deep).parentId, child);
+  assert.equal(
+    saved.folders.find((f) => f.id === child).description,
+    "特征提取",
+  );
+  assert.equal(saved.images.filter((i) => i.folderId === root).length, 1);
+  const moved = await restarted.read(original.id);
+  assert.equal(moved.folderId, child);
+  assert.equal(moved.reviewed, true);
+  assert.equal(moved.locked, true);
+  assert.equal(moved.code, original.code);
+  assert.deepEqual(moved.labels, [label]);
+  assert.equal(moved.svg.content, svg);
+});
+
+test("branch deletion requires fresh confirmation, retains siblings and cleans only unused SVGs", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "cfg-branch-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createStore(dir);
+  const create = async (name, parentId) =>
+    (await store.createFolder({ name, parentId })).gallery.activeFolderId;
+  const add = async (folderId, content = svg) =>
+    (await store.create({ folderId, svg: { name: "图.svg", content } })).image;
+  const root = await create("总目录");
+  const parentImage = await add(root);
+  const branch = await create("删除分支", root);
+  const revision = async (id) =>
+    (await store.list()).folders.find((f) => f.id === id).revision;
+  const sibling = await create("保留分支", root);
+  const kept = await add(sibling);
+  const old = await revision(branch);
+  const child = await create("子目录", branch);
+  await assert.rejects(
+    store.removeFolder(branch, { revision: old, recursive: true }),
+    { status: 409 },
+  );
+  const deep = await create("孙目录", child);
+  const direct = await add(branch);
+  const before = await revision(branch);
+  await assert.rejects(store.removeFolder(branch, { revision: before }), {
+    status: 409,
+  });
+  const nested = await add(deep, svg.replace("Network", "Different"));
+  await assert.rejects(
+    store.removeFolder(branch, { revision: before, recursive: true }),
+    { status: 409 },
+  );
+  const beforeMove = await revision(branch);
+  await store.save(direct.id, { revision: 1, folderId: child });
+  await assert.rejects(
+    store.removeFolder(branch, { revision: beforeMove, recursive: true }),
+    { status: 409 },
+  );
+  assert.equal((await store.read(nested.id)).folderId, deep);
+  const result = await store.removeFolder(branch, {
+    revision: await revision(branch),
+    recursive: true,
+  });
+  assert.equal(result.gallery.activeFolderId, root);
+  assert.equal(result.gallery.activeImageId, parentImage.id);
+  assert.deepEqual(
+    result.gallery.folders.map((f) => f.id),
+    [root, sibling],
+  );
+  const restarted = createStore(dir);
+  await assert.rejects(restarted.read(direct.id), { status: 404 });
+  await assert.rejects(restarted.read(nested.id), { status: 404 });
+  assert.equal((await restarted.read(parentImage.id)).svg.content, svg);
+  assert.equal((await restarted.read(kept.id)).svg.content, svg);
+  assert.equal((await readdir(path.join(dir, "gallery-svg"))).length, 1);
+});
